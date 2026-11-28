@@ -3,56 +3,97 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>SR Apps</title>
-  <meta name="theme-color" content="#040608" />
-  <style>
-    :root {
-      --bg: #040608;
-      --border: rgba(255, 255, 255, 0.1);
-      --text: #f1f5f9;
-      --muted: #94a3b8;
-    }
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body {
-      min-height: 100dvh;
-      background: var(--bg);
-      color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Segoe UI', sans-serif;
-      padding: max(28px, env(safe-area-inset-top)) 20px max(28px, env(safe-area-inset-bottom));
-      display: flex;
-      justify-content: center;
-    }
-    .wrap {
-      width: 100%;
-      max-width: 680px;
-      display: flex;
-      flex-direction: column;
-      gap: 24px;
-    }
-    header {
-      padding-bottom: 18px;
-      border-bottom: 1px solid var(--border);
-      display: flex;
-      align-items: baseline;
-      justify-content: space-between;
-    }
-    h1 { font-size: 22px; font-weight: 700; letter-spacing: 0.04em; }
-    .tag {
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 11px;
-      color: var(--muted);
-      letter-spacing: 0.12em;
-    }
-    p { font-size: 14px; color: var(--muted); }
-  </style>
+  <title>AP.P.S</title>
+  <meta name="description" content="AP.P.S — Suite personal de aplicaciones web minimalistas con herramientas de inteligencia artificial." />
+  <meta name="theme-color" content="#141516" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="AP.P.S" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="./assets/icons/icon.svg" />
+  <link rel="apple-touch-icon" href="./assets/icons/icon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./assets/css/apps-core.css" />
+  <script src="./assets/js/apps-core.js"></script>
 </head>
 <body>
-  <main class="wrap">
-    <header>
-      <h1>SR APPS</h1>
-      <span class="tag">MOBILE SUITE</span>
-    </header>
-    <p>Repositorio listo para tus próximas aplicaciones.</p>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <a href="./" class="brand-mark" aria-label="AP.P.S Inicio">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <span>AP.P.S</span>
+        </a>
+      </div>
+      <div class="topbar-actions">
+        <button id="themeToggle" class="icon-btn" type="button" aria-label="Cambiar tema"></button>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section class="portal-hero" aria-labelledby="portalTitle">
+      <span class="eyebrow">SUITE DE APLICACIONES</span>
+      <h1 id="portalTitle" class="page-title">AP.P.S</h1>
+      <p class="page-lead">
+        Herramientas web diseñadas para usar directo desde tu celular o escritorio. Cada aplicación vive en su propia subpágina, lista para abrir y ejecutar sin fricción.
+      </p>
+    </section>
+
+    <div class="portal-meta">
+      <span class="eyebrow">DISPONIBLES</span>
+      <span id="appCount" class="portal-count">01 MÓDULO</span>
+    </div>
+
+    <section id="appList" class="app-list" aria-label="Catálogo de aplicaciones"></section>
+
+    <footer class="portal-footer">
+      <span>AP.P.S · PWA SUITE</span>
+      <span>LISTO PARA NUEVOS MÓDULOS</span>
+    </footer>
   </main>
+
+  <script src="./assets/js/apps-registry.js"></script>
+  <script>
+    (function () {
+      const listEl = document.getElementById('appList');
+      const countEl = document.getElementById('appCount');
+      const apps = Array.isArray(window.APPS_CATALOG) ? window.APPS_CATALOG : [];
+      const esc = window.APPS.escapeHtml;
+
+      const padded = String(apps.length).padStart(2, '0');
+      countEl.textContent = apps.length === 1 ? `${padded} MÓDULO` : `${padded} MÓDULOS`;
+
+      listEl.innerHTML = apps.map((app) => {
+        const tags = (app.tags || [])
+          .map((t) => `<span class="mono-tag">${esc(t)}</span>`)
+          .join('');
+
+        return `
+          <a class="app-card" href="${esc(app.href)}" data-app-id="${esc(app.id)}">
+            <div class="app-card-top">
+              <div class="app-card-ident">
+                <div class="app-glyph" aria-hidden="true">${app.icon}</div>
+                <div>
+                  <div class="app-code">${esc(app.code)}</div>
+                  <h2 class="app-name">${esc(app.name)}</h2>
+                </div>
+              </div>
+              <span class="app-arrow" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+              </span>
+            </div>
+            <p class="app-desc">${esc(app.description)}</p>
+            <div class="app-foot">
+              <div class="tag-row">${tags}</div>
+              <span class="status-pill"><span class="status-dot" aria-hidden="true"></span>${esc(app.status)}</span>
+            </div>
+          </a>
+        `;
+      }).join('');
+    })();
+  </script>
 </body>
 </html>
