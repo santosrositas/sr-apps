@@ -10,7 +10,7 @@ services:
       - key: GEMINI_API_KEY
         sync: false
       - key: DEFAULT_MODEL
-        value: gemini-2.5-flash
+        value: gemini-3.8-flash
       - key: MAX_VIDEO_MB
         value: "150"
       - key: CORS_ORIGINS

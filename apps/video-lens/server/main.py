@@ -28,13 +28,18 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 GEMINI_BASE = "https://generativelanguage.googleapis.com"
-DEFAULT_MODEL = os.getenv("DEFAULT_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+_RAW_DEFAULT_MODEL = os.getenv("DEFAULT_MODEL", "gemini-3.8-flash").strip()
+DEFAULT_MODEL = (
+    "gemini-3.8-flash"
+    if not _RAW_DEFAULT_MODEL or _RAW_DEFAULT_MODEL == "gemini-2.5-flash"
+    else _RAW_DEFAULT_MODEL
+)
 MAX_VIDEO_MB = int(os.getenv("MAX_VIDEO_MB", "150"))
 MAX_VIDEO_BYTES = MAX_VIDEO_MB * 1024 * 1024
 ALLOWED_MODELS = {
-    "gemini-2.5-flash",
-    "gemini-2.5-pro",
-    "gemini-2.5-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
 }
 
 app = FastAPI(title="AP.P.S · Video Lens API", version="1.0.0")

@@ -8,7 +8,7 @@
   'use strict';
 
   const API_BASE = 'https://apps-video-lens-api.onrender.com';
-  const DEFAULT_MODEL = 'gemini-2.5-flash';
+  const DEFAULT_MODEL = 'gemini-3.8-flash';
   const HISTORY_KEY = 'vlens_history_v1';
   const MAX_FILE_MB = 150;
 
