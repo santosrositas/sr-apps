@@ -3,18 +3,18 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>AP.P.S</title>
-  <meta name="description" content="AP.P.S — Suite personal de aplicaciones web minimalistas con herramientas de inteligencia artificial." />
-  <meta name="theme-color" content="#141516" />
+  <title>Apps by SR</title>
+  <meta name="description" content="Apps by SR — Colección de aplicaciones modernas diseñadas a medida." />
+  <meta name="theme-color" content="#0b0c0e" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="apple-mobile-web-app-title" content="AP.P.S" />
+  <meta name="apple-mobile-web-app-title" content="Apps by SR" />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./assets/icons/icon.svg" />
   <link rel="apple-touch-icon" href="./assets/icons/icon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="./assets/css/apps-core.css" />
   <script src="./assets/js/apps-core.js"></script>
 </head>
@@ -22,9 +22,12 @@
   <header class="topbar">
     <div class="topbar-inner">
       <div class="topbar-left">
-        <a href="./" class="brand-mark" aria-label="AP.P.S Inicio">
-          <span class="brand-dot" aria-hidden="true"></span>
-          <span>AP.P.S</span>
+        <a href="./" class="brand-lockup" aria-label="Apps by SR">
+          <span class="sr-chip" data-sr-logo></span>
+          <span class="brand-text">
+            <span class="brand-title">Apps</span>
+            <span class="brand-by">by SR</span>
+          </span>
         </a>
       </div>
       <div class="topbar-actions">
@@ -34,24 +37,28 @@
   </header>
 
   <main class="shell">
-    <section class="portal-hero" aria-labelledby="portalTitle">
-      <span class="eyebrow">SUITE DE APLICACIONES</span>
-      <h1 id="portalTitle" class="page-title">AP.P.S</h1>
-      <p class="page-lead">
-        Herramientas web diseñadas para usar directo desde tu celular o escritorio. Cada aplicación vive en su propia subpágina, lista para abrir y ejecutar sin fricción.
+    <section class="sr-hero reveal" aria-labelledby="heroTitle">
+      <div class="sr-hero-lockup">
+        <h1 id="heroTitle" class="sr-hero-title">Apps</h1>
+        <div id="srBadge" class="sr-by-badge" aria-label="by SR">
+          <span class="sr-by-word">by</span>
+          <span class="sr-by-mark" data-sr-logo></span>
+        </div>
+      </div>
+      <p class="sr-hero-lead">
+        Herramientas diseñadas a medida con foco en velocidad, claridad y precisión. Elige una app y ejecútala al instante.
       </p>
     </section>
 
-    <div class="portal-meta">
-      <span class="eyebrow">DISPONIBLES</span>
-      <span id="appCount" class="portal-count">01 MÓDULO</span>
+    <div class="stage-bar reveal reveal-delay-1">
+      <span class="eyebrow">Colección</span>
+      <span id="appCount" class="stage-count">01</span>
     </div>
 
-    <section id="appList" class="app-list" aria-label="Catálogo de aplicaciones"></section>
+    <section id="appList" class="showcase-grid reveal reveal-delay-2" aria-label="Aplicaciones disponibles"></section>
 
-    <footer class="portal-footer">
-      <span>AP.P.S · PWA SUITE</span>
-      <span>LISTO PARA NUEVOS MÓDULOS</span>
+    <footer class="sr-signoff" aria-hidden="true">
+      <span data-sr-logo></span>
     </footer>
   </main>
 
@@ -60,11 +67,19 @@
     (function () {
       const listEl = document.getElementById('appList');
       const countEl = document.getElementById('appCount');
+      const badgeEl = document.getElementById('srBadge');
       const apps = Array.isArray(window.APPS_CATALOG) ? window.APPS_CATALOG : [];
       const esc = window.APPS.escapeHtml;
 
-      const padded = String(apps.length).padStart(2, '0');
-      countEl.textContent = apps.length === 1 ? `${padded} MÓDULO` : `${padded} MÓDULOS`;
+      countEl.textContent = String(apps.length).padStart(2, '0');
+
+      if (badgeEl) {
+        badgeEl.addEventListener('pointermove', (e) => {
+          const rect = badgeEl.getBoundingClientRect();
+          badgeEl.style.setProperty('--mx', `${e.clientX - rect.left}px`);
+          badgeEl.style.setProperty('--my', `${e.clientY - rect.top}px`);
+        });
+      }
 
       listEl.innerHTML = apps.map((app) => {
         const tags = (app.tags || [])
@@ -72,23 +87,23 @@
           .join('');
 
         return `
-          <a class="app-card" href="${esc(app.href)}" data-app-id="${esc(app.id)}">
-            <div class="app-card-top">
-              <div class="app-card-ident">
-                <div class="app-glyph" aria-hidden="true">${app.icon}</div>
-                <div>
-                  <div class="app-code">${esc(app.code)}</div>
-                  <h2 class="app-name">${esc(app.name)}</h2>
-                </div>
-              </div>
-              <span class="app-arrow" aria-hidden="true">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
-              </span>
+          <a class="showcase-card" href="${esc(app.href)}" data-app-id="${esc(app.id)}">
+            <div class="showcase-stage ${esc(app.stageClass || '')}">
+              ${app.stageMarkup || ''}
             </div>
-            <p class="app-desc">${esc(app.description)}</p>
-            <div class="app-foot">
-              <div class="tag-row">${tags}</div>
-              <span class="status-pill"><span class="status-dot" aria-hidden="true"></span>${esc(app.status)}</span>
+            <div class="showcase-body">
+              <div class="showcase-head">
+                <div>
+                  <h2 class="showcase-name">${esc(app.name)}</h2>
+                  <p class="showcase-sub">${esc(app.tagline || '')}</p>
+                </div>
+                <span class="open-pill" aria-hidden="true">
+                  <span>Abrir</span>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+                </span>
+              </div>
+              <p class="showcase-desc">${esc(app.description)}</p>
+              <div class="showcase-tags">${tags}</div>
             </div>
           </a>
         `;

@@ -1,13 +1,13 @@
 {
-  "name": "AP.P.S",
-  "short_name": "AP.P.S",
-  "description": "Suite personal de aplicaciones web minimalistas y herramientas con IA.",
+  "name": "Apps by SR",
+  "short_name": "Apps by SR",
+  "description": "Suite de aplicaciones diseñadas por SR.",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#161718",
-  "theme_color": "#161718",
+  "background_color": "#0b0c0e",
+  "theme_color": "#0b0c0e",
   "icons": [
     {
       "src": "./assets/icons/icon.svg",

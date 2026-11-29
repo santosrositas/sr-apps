@@ -1,7 +1,6 @@
 /* ==========================================================================
-   AP.P.S · Video Lens — Client Controller (Zero-Config Server-Backed)
-   Connects directly to the pre-configured Video Lens API on Render so no
-   API keys or setup screens are ever exposed inside the app.
+   Apps by SR · Video Lens — Client Controller
+   Zero-config connection to apps-video-lens-api on Render (Gemini 3.8 Flash)
    ========================================================================== */
 
 (function () {
@@ -20,11 +19,12 @@
   // State
   // -------------------------------------------------------------------------
   const state = {
-    sourceTab: 'link', // 'link' | 'file'
-    mode: 'summary',   // 'summary' | 'detailed' | 'transcript'
+    sourceTab: 'link',
+    mode: 'summary',
     selectedFile: null,
     selectedFileUrl: null,
     abortController: null,
+    stepTimers: [],
     currentReport: null,
     history: loadHistory(),
   };
@@ -33,6 +33,7 @@
   // DOM Elements
   // -------------------------------------------------------------------------
   const el = {
+    segControl: document.getElementById('segControl'),
     tabLink: document.getElementById('tabLink'),
     tabFile: document.getElementById('tabFile'),
     panelLink: document.getElementById('panelLink'),
@@ -52,13 +53,19 @@
     filePreviewSize: document.getElementById('filePreviewSize'),
     removeFileBtn: document.getElementById('removeFileBtn'),
 
-    modeChips: Array.from(document.querySelectorAll('.mode-chip')),
+    modeCards: Array.from(document.querySelectorAll('.mode-card')),
     customQuestionInput: document.getElementById('customQuestionInput'),
+    quickPromptChips: document.getElementById('quickPromptChips'),
     analyzeBtn: document.getElementById('analyzeBtn'),
 
     progressCard: document.getElementById('progressCard'),
     progressText: document.getElementById('progressText'),
     progressSub: document.getElementById('progressSub'),
+    pSteps: [
+      document.getElementById('pStep1'),
+      document.getElementById('pStep2'),
+      document.getElementById('pStep3'),
+    ],
     cancelBtn: document.getElementById('cancelBtn'),
 
     errorCard: document.getElementById('errorCard'),
@@ -77,6 +84,7 @@
 
     followupBox: document.getElementById('followupBox'),
     followupLog: document.getElementById('followupLog'),
+    followupChips: document.getElementById('followupChips'),
     followupForm: document.getElementById('followupForm'),
     followupInput: document.getElementById('followupInput'),
     followupSendBtn: document.getElementById('followupSendBtn'),
@@ -103,13 +111,12 @@
     try {
       localStorage.setItem(HISTORY_KEY, JSON.stringify(state.history));
     } catch (_) {
-      /* ignore quota errors */
+      /* ignore storage quota errors */
     }
     renderHistory();
   }
 
   function warmUpServer() {
-    // Silent wake-up ping so Render Free is already warm when the user taps Analyze
     fetch(`${API_BASE}/health`, { method: 'GET', cache: 'no-store' }).catch(() => {});
   }
 
@@ -259,7 +266,7 @@
   }
 
   // -------------------------------------------------------------------------
-  // Safe Markdown Renderer with Timestamp Chips
+  // Safe Markdown Renderer with Clickable Timestamp Chips
   // -------------------------------------------------------------------------
   function renderMarkdown(md, youtubeId) {
     const lines = String(md || '').replace(/\r\n/g, '\n').split('\n');
@@ -320,7 +327,7 @@
   }
 
   // -------------------------------------------------------------------------
-  // UI State Helpers
+  // UI State Helpers & 3-Step Optical Scan Progress
   // -------------------------------------------------------------------------
   function updateUrlPreviewState() {
     const val = el.videoUrlInput.value.trim();
@@ -344,12 +351,13 @@
 
     el.platformPill.textContent = info.label;
     el.platformPill.classList.add('ok');
-    el.platformHint.textContent = 'Listo para analizar visión y audio';
+    el.platformHint.textContent = 'Listo para escanear visión y audio';
   }
 
   function switchTab(tab) {
     state.sourceTab = tab;
     const isLink = tab === 'link';
+    el.segControl.setAttribute('data-active', tab);
     el.tabLink.classList.toggle('active', isLink);
     el.tabLink.setAttribute('aria-selected', String(isLink));
     el.tabFile.classList.toggle('active', !isLink);
@@ -359,13 +367,41 @@
     haptic(10);
   }
 
+  function clearStepTimers() {
+    state.stepTimers.forEach((t) => clearTimeout(t));
+    state.stepTimers = [];
+  }
+
+  function setProgressStage(activeIndex) {
+    el.pSteps.forEach((stepEl, idx) => {
+      stepEl.classList.toggle('done', idx < activeIndex);
+      stepEl.classList.toggle('active', idx === activeIndex);
+    });
+  }
+
   function setLoading(loading, stepText, subText) {
     el.analyzeBtn.disabled = loading;
     el.progressCard.classList.toggle('hidden', !loading);
+    clearStepTimers();
+
     if (loading) {
       el.errorCard.classList.add('hidden');
       el.progressText.textContent = stepText || 'Analizando video...';
       if (subText) el.progressSub.textContent = subText;
+      setProgressStage(0);
+
+      state.stepTimers.push(
+        setTimeout(() => {
+          setProgressStage(1);
+          el.progressText.textContent = 'Inspeccionando imagen y audio...';
+        }, 4200),
+        setTimeout(() => {
+          setProgressStage(2);
+          el.progressText.textContent = 'Estructurando el análisis...';
+        }, 10500)
+      );
+
+      el.progressCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
   }
 
@@ -454,8 +490,8 @@
 
     setLoading(
       true,
-      `Viendo y escuchando ${info.label}...`,
-      'Extrayendo el video y analizando imagen y audio. Si es la primera consulta en varios minutos, puede tardar ~25 segundos.'
+      `Extrayendo ${info.label}...`,
+      'Obteniendo el video y su pista de audio para análisis multimodal.'
     );
 
     const resp = await fetchWithColdStartRetry(
@@ -472,11 +508,8 @@
         signal,
       },
       () => {
-        setLoading(
-          true,
-          'Activando el motor de análisis...',
-          'El servicio estaba en reposo y ya está arrancando. Reintentando automáticamente...'
-        );
+        el.progressText.textContent = 'Activando el motor...';
+        el.progressSub.textContent = 'El servidor estaba en reposo y ya está arrancando. Reintentando automáticamente...';
       }
     );
 
@@ -516,7 +549,7 @@
 
     setLoading(
       true,
-      'Subiendo y analizando video...',
+      'Subiendo clip...',
       'Enviando imagen y audio para análisis multimodal.'
     );
 
@@ -534,11 +567,8 @@
         signal,
       },
       () => {
-        setLoading(
-          true,
-          'Activando el motor de análisis...',
-          'El servicio estaba en reposo y ya está arrancando. Reintentando automáticamente...'
-        );
+        el.progressText.textContent = 'Activando el motor...';
+        el.progressSub.textContent = 'El servidor estaba en reposo y ya está arrancando. Reintentando automáticamente...';
       }
     );
 
@@ -590,7 +620,7 @@
     if (report.author) subBits.push(`<span>${esc(report.author)}</span>`);
     if (report.duration) subBits.push(`<span>${esc(formatDuration(report.duration))}</span>`);
     if (report.sourceUrl) {
-      subBits.push(`<a href="${esc(report.sourceUrl)}" target="_blank" rel="noopener noreferrer">Abrir original ↗</a>`);
+      subBits.push(`<a href="${esc(report.sourceUrl)}" target="_blank" rel="noopener noreferrer">Ver original ↗</a>`);
     }
     el.resultSub.innerHTML = subBits.join('<span>·</span>');
 
@@ -625,9 +655,8 @@
     el.resultCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
-  async function handleFollowupSubmit(e) {
-    e.preventDefault();
-    const q = el.followupInput.value.trim();
+  async function sendFollowupQuestion(questionText) {
+    const q = String(questionText || '').trim();
     const report = state.currentReport;
     if (!q || !report || !report.session) return;
 
@@ -690,8 +719,12 @@
               minute: '2-digit',
             })
           : '';
+        const thumbMarkup = item.thumbnail
+          ? `<img class="history-thumb" src="${esc(item.thumbnail)}" alt="" loading="lazy" />`
+          : `<span class="history-thumb-fallback" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="m10 8.5 6 3.5-6 3.5v-7Z" fill="currentColor" stroke="none"/></svg></span>`;
         return `
           <button class="history-item" type="button" data-hid="${esc(item.id)}">
+            ${thumbMarkup}
             <div class="history-item-main">
               <div class="history-item-title">${esc(item.title || 'Video analizado')}</div>
               <div class="history-item-sub">${esc(item.platform || 'Video')} · ${esc(modeLabel(item.mode))} · ${esc(dt)}</div>
@@ -757,16 +790,24 @@
   });
   el.removeFileBtn.addEventListener('click', clearSelectedFile);
 
-  el.modeChips.forEach((chip) => {
-    chip.addEventListener('click', () => {
-      state.mode = chip.dataset.mode || 'summary';
-      el.modeChips.forEach((c) => {
-        const active = c === chip;
+  el.modeCards.forEach((card) => {
+    card.addEventListener('click', () => {
+      state.mode = card.dataset.mode || 'summary';
+      el.modeCards.forEach((c) => {
+        const active = c === card;
         c.classList.toggle('active', active);
         c.setAttribute('aria-checked', String(active));
       });
       haptic(10);
     });
+  });
+
+  el.quickPromptChips.addEventListener('click', (e) => {
+    const chip = e.target.closest('.prompt-chip');
+    if (!chip) return;
+    el.customQuestionInput.value = chip.dataset.prompt || '';
+    el.customQuestionInput.focus();
+    haptic(10);
   });
 
   el.analyzeBtn.addEventListener('click', runAnalysis);
@@ -779,6 +820,9 @@
     const text = `${state.currentReport.title}\n\n${state.currentReport.analysis}`;
     try {
       await navigator.clipboard.writeText(text);
+      const prev = el.copyReportBtn.textContent;
+      el.copyReportBtn.textContent = 'Copiado ✓';
+      setTimeout(() => { el.copyReportBtn.textContent = prev; }, 1600);
       toast('Análisis copiado');
     } catch (_) {
       toast('No se pudo copiar automáticamente');
@@ -815,7 +859,17 @@
     window.scrollTo({ top: 0, behavior: 'smooth' });
   });
 
-  el.followupForm.addEventListener('submit', handleFollowupSubmit);
+  el.followupForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    sendFollowupQuestion(el.followupInput.value);
+  });
+
+  el.followupChips.addEventListener('click', (e) => {
+    const chip = e.target.closest('.prompt-chip');
+    if (!chip) return;
+    haptic(10);
+    sendFollowupQuestion(chip.dataset.q);
+  });
 
   el.historyList.addEventListener('click', (e) => {
     const btn = e.target.closest('.history-item');

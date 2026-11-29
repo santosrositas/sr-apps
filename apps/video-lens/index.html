@@ -1,11 +1,11 @@
 <!DOCTYPE html>
-<html lang="es">
+<html lang="es" data-app="video-lens">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>Video Lens — AP.P.S</title>
-  <meta name="description" content="Pega el enlace de cualquier video (YouTube, Reels, TikTok, Facebook) y deja que la IA vea y escuche el contenido para explicarte de qué trata." />
-  <meta name="theme-color" content="#141516" />
+  <title>Video Lens — Apps by SR</title>
+  <meta name="description" content="Video Lens — Pega el enlace de cualquier video (YouTube, Reels, TikTok, Facebook) y analiza lo que se ve y lo que se escucha con IA." />
+  <meta name="theme-color" content="#0b0c0e" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Video Lens" />
@@ -13,7 +13,7 @@
   <link rel="apple-touch-icon" href="../../assets/icons/icon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="../../assets/css/apps-core.css" />
   <link rel="stylesheet" href="./app.css" />
   <script src="../../assets/js/apps-core.js"></script>
@@ -22,12 +22,14 @@
   <header class="topbar">
     <div class="topbar-inner">
       <div class="topbar-left">
-        <a href="../../" class="back-link" aria-label="Volver a AP.P.S">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
-          <span>AP.P.S</span>
+        <a href="../../" class="back-pill" aria-label="Volver a Apps by SR">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+          <span class="sr-mini" data-sr-logo></span>
         </a>
-        <span class="topbar-divider" aria-hidden="true"></span>
-        <span class="topbar-sub">Video Lens</span>
+        <span class="vl-topbar-brand">
+          <span class="vl-topbar-dot" aria-hidden="true"></span>
+          <span>Video Lens</span>
+        </span>
       </div>
 
       <div class="topbar-actions">
@@ -37,17 +39,25 @@
   </header>
 
   <main class="shell">
-    <section class="vl-head">
-      <span class="eyebrow">01 · MULTIMODAL IA</span>
-      <h1 class="page-title">Video Lens</h1>
-      <p class="page-lead">
-        Pega un enlace de YouTube, Reels, TikTok o Facebook (o sube un clip). La IA ve las imágenes y escucha el audio para decirte exactamente de qué habla.
-      </p>
+    <section class="vl-hero reveal">
+      <div class="vl-hero-emblem" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="9"/>
+          <circle cx="12" cy="12" r="4.2"/>
+          <path d="m10.8 10.2 3.2 1.8-3.2 1.8v-3.6Z" fill="currentColor" stroke="none"/>
+          <path d="M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21"/>
+        </svg>
+      </div>
+      <div class="vl-hero-copy">
+        <h1 class="vl-title">Video Lens</h1>
+        <p class="vl-lead">Ve cada fotograma. Escucha cada palabra.</p>
+      </div>
     </section>
 
-    <!-- Main Analyzer Card -->
-    <section class="card analyzer-card" aria-label="Analizador de video">
-      <div class="seg-control" role="tablist" aria-label="Tipo de fuente">
+    <!-- Studio Analyzer Card -->
+    <section class="card studio-card reveal reveal-delay-1" aria-label="Analizador de video">
+      <div id="segControl" class="seg-control" data-active="link" role="tablist" aria-label="Tipo de fuente">
+        <span class="seg-thumb" aria-hidden="true"></span>
         <button id="tabLink" class="seg-btn active" type="button" role="tab" aria-selected="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
           <span>Enlace</span>
@@ -72,7 +82,7 @@
             autocomplete="off"
             autocapitalize="off"
             spellcheck="false"
-            placeholder="https://www.instagram.com/reel/..."
+            placeholder="Pega un link de Reels, TikTok, YouTube o FB"
           />
           <button id="clearUrlBtn" class="url-clear-btn hidden" type="button" aria-label="Limpiar enlace">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
@@ -89,16 +99,16 @@
       <!-- File Upload Panel -->
       <div id="panelFile" class="field-group hidden">
         <span class="field-label">
-          <span>Video guardado en tu dispositivo</span>
+          <span>Clip guardado en tu dispositivo</span>
         </span>
 
         <div id="dropzone" class="dropzone">
           <input id="videoFileInput" type="file" accept="video/*,audio/*" />
           <div class="dropzone-icon" aria-hidden="true">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
           </div>
-          <div class="dropzone-title">Elegir video desde Fotos o Archivos</div>
-          <div class="dropzone-sub">MP4, MOV o WEBM · Hasta 150 MB</div>
+          <div class="dropzone-title">Elegir desde Fotos o Archivos</div>
+          <div class="dropzone-sub">MP4 · MOV · WEBM · Hasta 150 MB</div>
         </div>
 
         <div id="filePreviewBox" class="file-preview hidden">
@@ -111,47 +121,77 @@
         </div>
       </div>
 
-      <!-- Analysis Mode -->
+      <!-- Mode Selector Cards -->
       <div class="field-group">
         <span class="field-label">
-          <span>Tipo de análisis</span>
+          <span>Nivel de análisis</span>
         </span>
-        <div class="mode-row" role="radiogroup" aria-label="Tipo de análisis">
-          <button class="mode-chip active" type="button" data-mode="summary" aria-checked="true">Resumen</button>
-          <button class="mode-chip" type="button" data-mode="detailed" aria-checked="false">Detallado</button>
-          <button class="mode-chip" type="button" data-mode="transcript" aria-checked="false">Transcripción</button>
+        <div class="mode-grid" role="radiogroup" aria-label="Nivel de análisis">
+          <button class="mode-card active" type="button" data-mode="summary" aria-checked="true">
+            <span class="mode-card-title">Resumen</span>
+            <span class="mode-card-sub">Clave y contexto</span>
+          </button>
+          <button class="mode-card" type="button" data-mode="detailed" aria-checked="false">
+            <span class="mode-card-title">Detallado</span>
+            <span class="mode-card-sub">Visual + tiempos</span>
+          </button>
+          <button class="mode-card" type="button" data-mode="transcript" aria-checked="false">
+            <span class="mode-card-title">Transcripción</span>
+            <span class="mode-card-sub">Voz y pantalla</span>
+          </button>
         </div>
       </div>
 
-      <!-- Optional Custom Question -->
+      <!-- Optional Custom Focus -->
       <div class="field-group">
         <label class="field-label" for="customQuestionInput">
-          <span>Enfoque o pregunta opcional</span>
+          <span>Pregunta o enfoque opcional</span>
         </label>
         <input
           id="customQuestionInput"
           class="question-input"
           type="text"
-          placeholder="Ej. ¿Qué producto recomienda? ¿Cuál es el punto principal?"
+          placeholder="Ej. ¿Qué recomienda? ¿Cuál es la conclusión?"
         />
+        <div class="prompt-chips" id="quickPromptChips">
+          <button class="prompt-chip" type="button" data-prompt="¿Qué producto, herramienta o lugar menciona?">¿Qué recomienda?</button>
+          <button class="prompt-chip" type="button" data-prompt="Resume los pasos o consejos en una lista numerada.">Paso a paso</button>
+          <button class="prompt-chip" type="button" data-prompt="¿Qué dice el texto que aparece en pantalla?">Texto en pantalla</button>
+        </div>
       </div>
 
       <button id="analyzeBtn" class="btn btn-accent analyze-btn" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m10 8.5 6 3.5-6 3.5v-7Z" fill="currentColor" stroke="none"/></svg>
         <span>Analizar video</span>
       </button>
     </section>
 
-    <!-- Progress Card -->
+    <!-- 3-Step Optical Progress Card -->
     <section id="progressCard" class="card progress-card hidden" aria-live="polite">
-      <div class="progress-top">
-        <div class="progress-step">
-          <span class="spinner" aria-hidden="true"></span>
-          <span id="progressText">Preparando análisis...</span>
+      <div class="progress-head">
+        <div class="scan-ident">
+          <div class="scan-eq" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+          <span id="progressText" class="progress-title">Procesando video...</span>
         </div>
         <button id="cancelBtn" class="btn btn-ghost btn-sm" type="button">Cancelar</button>
       </div>
-      <div class="progress-bar-track"><div class="progress-bar-fill"></div></div>
-      <p id="progressSub" class="progress-sub">La IA está inspeccionando los fotogramas y escuchando el audio del video.</p>
+
+      <div class="progress-steps">
+        <div id="pStep1" class="p-step active">
+          <span class="p-step-num">01</span>
+          <span class="p-step-label">Extrayendo clip</span>
+        </div>
+        <div id="pStep2" class="p-step">
+          <span class="p-step-num">02</span>
+          <span class="p-step-label">Visión y audio</span>
+        </div>
+        <div id="pStep3" class="p-step">
+          <span class="p-step-num">03</span>
+          <span class="p-step-label">Generando análisis</span>
+        </div>
+      </div>
+
+      <p id="progressSub" class="progress-sub">La IA está revisando los fotogramas y escuchando el audio.</p>
     </section>
 
     <!-- Error Card -->
@@ -160,13 +200,13 @@
       <div id="errorText"></div>
     </section>
 
-    <!-- Result Editorial Report -->
+    <!-- Editorial Report Sheet -->
     <article id="resultCard" class="card result-card hidden" aria-label="Resultado del análisis">
       <div class="result-media-head">
         <img id="resultThumb" class="result-thumb hidden" alt="Miniatura del video" />
         <div class="result-meta">
           <div class="result-badges">
-            <span id="resultPlatform" class="mono-tag"></span>
+            <span id="resultPlatform" class="result-platform-pill"></span>
             <span id="resultModeBadge" class="mono-tag"></span>
           </div>
           <h2 id="resultTitle" class="result-title"></h2>
@@ -184,26 +224,31 @@
         <button id="newAnalysisBtn" class="btn btn-ghost btn-sm" type="button">Nuevo análisis</button>
       </div>
 
-      <!-- Follow-up Q&A -->
+      <!-- Interactive Follow-up Q&A -->
       <div id="followupBox" class="followup-box hidden">
-        <span class="eyebrow">PREGUNTAR SOBRE ESTE VIDEO</span>
+        <span class="eyebrow">Preguntar sobre este video</span>
         <div id="followupLog" class="followup-log"></div>
+        <div class="prompt-chips" id="followupChips">
+          <button class="prompt-chip" type="button" data-q="Resúmelo en 3 puntos clave muy cortos.">3 puntos clave</button>
+          <button class="prompt-chip" type="button" data-q="¿Qué textos o datos exactos aparecieron en pantalla?">Datos en pantalla</button>
+          <button class="prompt-chip" type="button" data-q="¿Cuál es la conclusión o intención del creador?">Conclusión</button>
+        </div>
         <form id="followupForm" class="followup-form">
           <input
             id="followupInput"
             type="text"
-            placeholder="Pregunta algo específico que viste u oíste..."
+            placeholder="Pregunta algo específico que vio u oyó la IA..."
             autocomplete="off"
           />
-          <button id="followupSendBtn" class="btn btn-primary btn-sm" type="submit">Enviar</button>
+          <button id="followupSendBtn" class="btn btn-accent btn-sm" type="submit" style="height:44px;padding:0 16px;">Enviar</button>
         </form>
       </div>
     </article>
 
-    <!-- History -->
+    <!-- Recent History -->
     <section id="historySection" class="history-section hidden" aria-label="Análisis recientes">
       <div class="history-head">
-        <span class="eyebrow">RECIENTES</span>
+        <span class="eyebrow">Recientes</span>
         <button id="clearHistoryBtn" class="btn btn-ghost btn-sm" type="button">Limpiar</button>
       </div>
       <div id="historyList" class="history-list"></div>
