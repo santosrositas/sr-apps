@@ -1,14 +1,15 @@
 """
-AP.P.S · Video Lens Server
-Extrae video + audio desde cualquier enlace (YouTube, Instagram Reels, TikTok,
-Facebook, X, Vimeo, Reddit, MP4 directo) usando yt-dlp y los analiza de forma
-multimodal (visión + audio) con Gemini API.
+Apps by SR · Video Lens Server
+Motor multimodal (visión + audio) con extracción resiliente (yt-dlp + fallback
+embed de Instagram + oEmbed instantáneo de YouTube), subida en streaming a
+Gemini Files API y cola de trabajos asíncronos (sin timeouts en iOS Safari).
 """
 
 from __future__ import annotations
 
 import asyncio
 import base64
+import html as html_lib
 import ipaddress
 import json
 import mimetypes
@@ -18,8 +19,10 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import time
+import uuid
 from pathlib import Path
-from typing import Any, Literal, Optional
+from typing import Any, AsyncIterator, Callable, Literal, Optional
 from urllib.parse import parse_qs, urlparse
 
 import httpx
@@ -28,21 +31,28 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 GEMINI_BASE = "https://generativelanguage.googleapis.com"
-_RAW_DEFAULT_MODEL = os.getenv("DEFAULT_MODEL", "gemini-3.8-flash").strip()
+_RAW_DEFAULT = os.getenv("DEFAULT_MODEL", "gemini-3.6-flash").strip()
 DEFAULT_MODEL = (
-    "gemini-3.8-flash"
-    if not _RAW_DEFAULT_MODEL or _RAW_DEFAULT_MODEL == "gemini-2.5-flash"
-    else _RAW_DEFAULT_MODEL
+    "gemini-3.6-flash"
+    if not _RAW_DEFAULT or _RAW_DEFAULT in {"gemini-2.5-flash", "gemini-3.8-flash"}
+    else _RAW_DEFAULT
 )
-MAX_VIDEO_MB = int(os.getenv("MAX_VIDEO_MB", "150"))
+FALLBACK_MODEL = "gemini-3.5-flash-lite"
+MAX_VIDEO_MB = int(os.getenv("MAX_VIDEO_MB", "100"))
 MAX_VIDEO_BYTES = MAX_VIDEO_MB * 1024 * 1024
 ALLOWED_MODELS = {
-    "gemini-3.8-flash",
     "gemini-3.6-flash",
     "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
 }
 
-app = FastAPI(title="AP.P.S · Video Lens API", version="1.0.0")
+BROWSER_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/131.0.0.0 Safari/537.36"
+)
+
+app = FastAPI(title="Apps by SR · Video Lens API", version="2.0.0")
 
 raw_origins = os.getenv("CORS_ORIGINS", "*").strip()
 origins = ["*"] if raw_origins == "*" else [o.strip() for o in raw_origins.split(",") if o.strip()]
@@ -55,9 +65,27 @@ app.add_middleware(
     allow_headers=["Content-Type", "X-Gemini-Key", "Authorization"],
 )
 
+# ---------------------------------------------------------------------------
+# In-memory Async Job Store (prevents iOS Safari & proxy 60s timeouts)
+# ---------------------------------------------------------------------------
+JOBS: dict[str, dict[str, Any]] = {}
+JOB_TTL_SECONDS = 1800
+MAX_JOBS = 60
+
+
+def prune_jobs() -> None:
+    now = time.time()
+    expired = [jid for jid, j in JOBS.items() if now - j.get("created_at", 0) > JOB_TTL_SECONDS]
+    for jid in expired:
+        JOBS.pop(jid, None)
+    if len(JOBS) > MAX_JOBS:
+        ordered = sorted(JOBS.items(), key=lambda kv: kv[1].get("created_at", 0))
+        for jid, _ in ordered[: len(JOBS) - MAX_JOBS]:
+            JOBS.pop(jid, None)
+
 
 # ---------------------------------------------------------------------------
-# Models
+# Request Schemas
 # ---------------------------------------------------------------------------
 class AnalyzeRequest(BaseModel):
     url: str = Field(..., min_length=6, max_length=2048)
@@ -86,21 +114,37 @@ class ChatRequest(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Helpers: Security, URL & Platform Detection
+# Fast Cached Tool Detection (never spawns subprocesses in /health)
+# ---------------------------------------------------------------------------
+def _detect_ytdlp_version_fast() -> str:
+    try:
+        from importlib.metadata import version as pkg_version
+
+        return pkg_version("yt-dlp")
+    except Exception:
+        return "installed"
+
+
+CACHED_YTDLP_VERSION = _detect_ytdlp_version_fast()
+CACHED_HAS_FFMPEG = shutil.which("ffmpeg") is not None
+
+
+# ---------------------------------------------------------------------------
+# Security, URL Parsing & Platform Detection
 # ---------------------------------------------------------------------------
 def resolve_api_key(header_key: Optional[str]) -> str:
     key = (header_key or "").strip() or os.getenv("GEMINI_API_KEY", "").strip()
     if not key:
         raise HTTPException(
-            status_code=400,
-            detail="Falta la API Key de Gemini. Agrégala en Ajustes de Video Lens o como variable GEMINI_API_KEY en el servidor.",
+            status_code=500,
+            detail="Falta configurar la variable GEMINI_API_KEY en el servidor.",
         )
     return key
 
 
 def resolve_model(requested: Optional[str]) -> str:
     m = (requested or DEFAULT_MODEL).strip()
-    if m not in ALLOWED_MODELS:
+    if m == "gemini-2.5-flash" or m not in ALLOWED_MODELS:
         return DEFAULT_MODEL
     return m
 
@@ -118,8 +162,7 @@ def validate_public_url(url: str) -> str:
     try:
         infos = socket.getaddrinfo(host, None)
         for info in infos:
-            ip_str = info[4][0]
-            ip_obj = ipaddress.ip_address(ip_str)
+            ip_obj = ipaddress.ip_address(info[4][0])
             if (
                 ip_obj.is_private
                 or ip_obj.is_loopback
@@ -149,9 +192,18 @@ def extract_youtube_id(url: str) -> Optional[str]:
             return vid if re.fullmatch(r"[A-Za-z0-9_-]{11}", vid) else None
         for prefix in ("/shorts/", "/embed/", "/live/", "/v/"):
             if parsed.path.startswith(prefix):
-                vid = parsed.path[len(prefix):].split("/")[0]
+                vid = parsed.path[len(prefix) :].split("/")[0]
                 return vid if re.fullmatch(r"[A-Za-z0-9_-]{11}", vid) else None
     return None
+
+
+def extract_instagram_shortcode(url: str) -> Optional[str]:
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower().replace("www.", "")
+    if "instagram.com" not in host and "instagr.am" not in host:
+        return None
+    m = re.search(r"/(?:reel|reels|p|tv)/([A-Za-z0-9_-]+)", parsed.path)
+    return m.group(1) if m else None
 
 
 def detect_platform(url: str) -> tuple[str, str]:
@@ -165,7 +217,7 @@ def detect_platform(url: str) -> tuple[str, str]:
         return ("instagram", "Instagram Reels" if "/reel" in path else "Instagram")
     if "tiktok.com" in host:
         return ("tiktok", "TikTok")
-    if "facebook.com" in host or "fb.watch" in host or "fb.com" in host:
+    if "facebook.com" in host or "fb.watch" in host or host == "fb.com":
         return ("facebook", "Facebook")
     if host in {"x.com", "twitter.com", "mobile.twitter.com", "fxtwitter.com", "vxtwitter.com"}:
         return ("x", "X (Twitter)")
@@ -184,21 +236,21 @@ def build_prompt(mode: str, question: Optional[str]) -> str:
     custom_block = ""
     if question and question.strip():
         custom_block = (
-            f"\n\nPREGUNTA ESPECÍFICA DEL USUARIO (respóndela con prioridad al inicio o en una sección destacada):\n"
+            f"\n\nPREGUNTA ESPECÍFICA DEL USUARIO (respóndela con prioridad al inicio):\n"
             f"{question.strip()}"
         )
 
     base_rules = (
-        "Eres Video Lens, un analista audiovisual experto dentro de la suite AP.P.S. "
+        "Eres Video Lens, un analista audiovisual experto. "
         "Tienes acceso real tanto a las imágenes (video) como a la pista de audio (voz, música, efectos). "
-        "Responde siempre en español claro, directo y profesional, sin relleno innecesario ni saludos. "
+        "Responde siempre en español claro, directo y profesional, sin saludos ni relleno. "
         "No inventes detalles que no aparezcan en el video o el audio."
     )
 
     if mode == "detailed":
         return (
             f"{base_rules}\n\n"
-            "Entrega un análisis completo usando exactamente estas secciones en Markdown:\n"
+            "Entrega un análisis completo usando estas secciones en Markdown:\n"
             "## De qué trata\n"
             "Resumen claro en 2 a 4 líneas con la idea central.\n\n"
             "## Lo que se ve (Visual)\n"
@@ -206,16 +258,16 @@ def build_prompt(mode: str, question: Optional[str]) -> str:
             "## Lo que se escucha (Audio)\n"
             "Qué se dice, tono de voz, idioma original, música o sonidos relevantes.\n\n"
             "## Cronología clave\n"
-            "Lista cronológica con marcas de tiempo en formato `[MM:SS]` explicando los momentos más importantes.\n\n"
+            "Lista cronológica con marcas de tiempo `[MM:SS]` explicando los momentos clave.\n\n"
             "## Conclusión y contexto\n"
-            "Mensaje final, intención del creador (informar, vender, entretener, opinar) y puntos accionables si aplican."
+            "Mensaje final, intención del creador y puntos accionables si aplican."
             f"{custom_block}"
         )
 
     if mode == "transcript":
         return (
             f"{base_rules}\n\n"
-            "Entrega una transcripción estructurada y útil usando estas secciones en Markdown:\n"
+            "Entrega una transcripción estructurada usando estas secciones en Markdown:\n"
             "## Resumen rápido\n"
             "En 2 líneas, de qué trata el video.\n\n"
             "## Texto visible en pantalla\n"
@@ -227,7 +279,6 @@ def build_prompt(mode: str, question: Optional[str]) -> str:
             f"{custom_block}"
         )
 
-    # Default: summary
     return (
         f"{base_rules}\n\n"
         "Analiza lo que se ve y lo que se escucha y entrega un reporte claro y escaneable con estas secciones en Markdown:\n"
@@ -245,29 +296,8 @@ def build_prompt(mode: str, question: Optional[str]) -> str:
 
 
 # ---------------------------------------------------------------------------
-# yt-dlp Execution
+# Metadata & Resilient Video Downloaders (yt-dlp + Instagram Embed Fallback)
 # ---------------------------------------------------------------------------
-def _detect_ytdlp_version_fast() -> str:
-    try:
-        from importlib.metadata import version as pkg_version
-
-        return pkg_version("yt-dlp")
-    except Exception:
-        return "installed"
-
-
-CACHED_YTDLP_VERSION = _detect_ytdlp_version_fast()
-CACHED_HAS_FFMPEG = shutil.which("ffmpeg") is not None
-
-
-def get_ytdlp_version() -> str:
-    return CACHED_YTDLP_VERSION
-
-
-def has_ffmpeg() -> bool:
-    return CACHED_HAS_FFMPEG
-
-
 def write_optional_cookies(temp_dir: Path) -> Optional[Path]:
     raw_b64 = os.getenv("YTDLP_COOKIES_B64", "").strip()
     if not raw_b64:
@@ -281,37 +311,33 @@ def write_optional_cookies(temp_dir: Path) -> Optional[Path]:
         return None
 
 
-def _run_ytdlp_metadata(url: str, cookie_path: Optional[Path]) -> dict[str, Any]:
-    cmd = [
-        "yt-dlp",
-        "--dump-single-json",
-        "--no-warnings",
-        "--no-playlist",
-        "--skip-download",
-        "--socket-timeout",
-        "15",
-    ]
-    if cookie_path:
-        cmd += ["--cookies", str(cookie_path)]
-    cmd.append(url)
-
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=25)
-    if proc.returncode != 0 or not proc.stdout.strip():
-        return {}
+async def fetch_youtube_oembed(canonical_url: str, yt_id: str) -> dict[str, Any]:
+    meta: dict[str, Any] = {
+        "title": None,
+        "author": None,
+        "duration": None,
+        "thumbnail": f"https://i.ytimg.com/vi/{yt_id}/hqdefault.jpg",
+    }
     try:
-        info = json.loads(proc.stdout)
-        return {
-            "title": info.get("title") or info.get("fulltitle"),
-            "author": info.get("uploader") or info.get("channel") or info.get("creator"),
-            "duration": info.get("duration"),
-            "thumbnail": info.get("thumbnail"),
-        }
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            r = await client.get(
+                "https://www.youtube.com/oembed",
+                params={"url": canonical_url, "format": "json"},
+            )
+            if r.status_code == 200:
+                d = r.json()
+                meta["title"] = d.get("title")
+                meta["author"] = d.get("author_name")
+                if d.get("thumbnail_url"):
+                    meta["thumbnail"] = d["thumbnail_url"]
     except Exception:
-        return {}
+        pass
+    return meta
 
 
 def _run_ytdlp_download(url: str, temp_dir: Path, cookie_path: Optional[Path]) -> tuple[Path, dict[str, Any]]:
     output_tpl = str(temp_dir / "video.%(ext)s")
+    # 480p MP4 preserves full audio + crisp visuals for Gemini 1-FPS while staying 3-5x smaller/faster
     cmd = [
         "yt-dlp",
         "--no-playlist",
@@ -322,10 +348,12 @@ def _run_ytdlp_download(url: str, temp_dir: Path, cookie_path: Optional[Path]) -
         "20",
         "--retries",
         "2",
+        "--user-agent",
+        BROWSER_UA,
         "--merge-output-format",
         "mp4",
         "-f",
-        "bv*[ext=mp4][height<=720]+ba[ext=m4a]/b[ext=mp4][height<=720]/b[height<=720]/b",
+        "b[ext=mp4][height<=480]/bv*[ext=mp4][height<=480]+ba[ext=m4a]/bv*[height<=480]+ba/b[height<=480]/b",
         "--write-info-json",
         "-o",
         output_tpl,
@@ -334,16 +362,11 @@ def _run_ytdlp_download(url: str, temp_dir: Path, cookie_path: Optional[Path]) -
         cmd += ["--cookies", str(cookie_path)]
     cmd.append(url)
 
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout or "").strip()
-        short_err = err.splitlines()[-1] if err else "No se pudo descargar el video desde este enlace."
-        if "login" in err.lower() or "cookies" in err.lower() or "sign in" in err.lower():
-            raise HTTPException(
-                status_code=422,
-                detail="Esta plataforma pidió iniciar sesión para acceder al video. Si el video es privado o restringido, descárgalo y súbelo desde la pestaña Archivo (o configura YTDLP_COOKIES_B64 en el servidor).",
-            )
-        raise HTTPException(status_code=422, detail=f"No se pudo extraer el video: {short_err}")
+        short_err = err.splitlines()[-1] if err else "No se pudo descargar el video."
+        raise RuntimeError(short_err)
 
     metadata: dict[str, Any] = {}
     info_files = list(temp_dir.glob("*.info.json"))
@@ -368,25 +391,94 @@ def _run_ytdlp_download(url: str, temp_dir: Path, cookie_path: Optional[Path]) -
         and p.name != "cookies.txt"
     ]
     if not media_candidates:
-        raise HTTPException(status_code=422, detail="No se encontró un archivo de video válido en ese enlace.")
+        raise RuntimeError("No se encontró un archivo de video válido en ese enlace.")
 
     video_path = max(media_candidates, key=lambda p: p.stat().st_size)
     if video_path.stat().st_size > MAX_VIDEO_BYTES:
         raise HTTPException(
             status_code=413,
-            detail=f"El video supera el límite de {MAX_VIDEO_MB} MB configurado en el servidor.",
+            detail=f"El video supera el límite de {MAX_VIDEO_MB} MB.",
         )
 
     return video_path, metadata
 
 
+async def download_instagram_embed_fallback(url: str, temp_dir: Path) -> tuple[Path, dict[str, Any]]:
+    """
+    Fallback when Instagram rate-limits yt-dlp's GraphQL calls on datacenter IPs:
+    reads the public /embed/captioned/ HTML page and extracts the direct MP4 video_url.
+    """
+    shortcode = extract_instagram_shortcode(url)
+    if not shortcode:
+        raise RuntimeError("No se reconoció el código del Reel de Instagram.")
+
+    embed_urls = [
+        f"https://www.instagram.com/reel/{shortcode}/embed/captioned/",
+        f"https://www.instagram.com/p/{shortcode}/embed/captioned/",
+    ]
+    headers = {
+        "User-Agent": BROWSER_UA,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "es-MX,es;q=0.9,en;q=0.8",
+    }
+
+    video_url: Optional[str] = None
+    metadata: dict[str, Any] = {}
+
+    async with httpx.AsyncClient(follow_redirects=True, timeout=20.0) as client:
+        for embed_url in embed_urls:
+            resp = await client.get(embed_url, headers=headers)
+            if resp.status_code != 200:
+                continue
+            body = resp.text
+
+            # Match escaped JSON "video_url":"https:\/\/..."
+            m = re.search(r'"video_url"\s*:\s*"(https?:\\?/\\?/[^"]+)"', body)
+            if not m:
+                m = re.search(r'\\"video_url\\"\s*:\s*\\"(https?:\\+/\\+/[^\\"]+)\\"', body)
+            if m:
+                raw_v = m.group(1)
+                video_url = (
+                    raw_v.replace("\\u0026", "&")
+                    .replace("\\/", "/")
+                    .replace("\\\\/", "/")
+                )
+                video_url = html_lib.unescape(video_url)
+
+                # Extract optional author / thumbnail / caption
+                u_m = re.search(r'"username"\s*:\s*"([^"]+)"', body)
+                if u_m:
+                    metadata["author"] = f"@{u_m.group(1)}"
+                t_m = re.search(r'"display_url"\s*:\s*"(https?:\\?/\\?/[^"]+)"', body)
+                if t_m:
+                    metadata["thumbnail"] = html_lib.unescape(
+                        t_m.group(1).replace("\\u0026", "&").replace("\\/", "/")
+                    )
+                break
+
+    if not video_url:
+        raise RuntimeError("Instagram no entregó el video público desde el embed.")
+
+    target = await download_direct_file(video_url, temp_dir)
+    if not metadata.get("title"):
+        metadata["title"] = f"Instagram Reel ({shortcode})"
+    return target, metadata
+
+
 async def download_direct_file(url: str, temp_dir: Path) -> Path:
-    target = temp_dir / "direct_video.mp4"
+    target = temp_dir / "video_direct.mp4"
     total = 0
-    async with httpx.AsyncClient(follow_redirects=True, timeout=60.0) as client:
+    async with httpx.AsyncClient(
+        follow_redirects=True,
+        timeout=60.0,
+        headers={"User-Agent": BROWSER_UA},
+    ) as client:
         async with client.stream("GET", url) as resp:
             if resp.status_code >= 400:
-                raise HTTPException(status_code=422, detail=f"No se pudo descargar el video directo (HTTP {resp.status_code}).")
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"No se pudo descargar el video (HTTP {resp.status_code}).",
+                )
             with target.open("wb") as fh:
                 async for chunk in resp.aiter_bytes(chunk_size=1024 * 256):
                     total += len(chunk)
@@ -396,12 +488,61 @@ async def download_direct_file(url: str, temp_dir: Path) -> Path:
                             detail=f"El archivo supera el límite de {MAX_VIDEO_MB} MB.",
                         )
                     fh.write(chunk)
+    if total == 0:
+        raise RuntimeError("El archivo de video descargado está vacío.")
     return target
 
 
+async def download_social_video(
+    url: str,
+    platform_key: str,
+    temp_dir: Path,
+    cookie_path: Optional[Path],
+) -> tuple[Path, dict[str, Any]]:
+    try:
+        return await asyncio.to_thread(_run_ytdlp_download, url, temp_dir, cookie_path)
+    except HTTPException:
+        raise
+    except Exception as primary_err:
+        if platform_key == "instagram":
+            try:
+                return await download_instagram_embed_fallback(url, temp_dir)
+            except Exception:
+                pass
+
+        err_str = str(primary_err)
+        low = err_str.lower()
+        if any(tok in low for tok in ("login", "cookies", "sign in", "empty media", "rate-limit", "private")):
+            raise HTTPException(
+                status_code=422,
+                detail="Esta publicación está restringida o requiere iniciar sesión. Guárdala en tu iPhone y súbela desde la pestaña Archivo para analizarla al instante.",
+            )
+        raise HTTPException(status_code=422, detail=f"No se pudo extraer el video: {err_str}")
+
+
 # ---------------------------------------------------------------------------
-# Gemini Files API & GenerateContent
+# Gemini Files API (Streamed Upload) & Fast GenerateContent
 # ---------------------------------------------------------------------------
+async def _file_chunk_stream(file_path: Path, chunk_size: int = 256 * 1024) -> AsyncIterator[bytes]:
+    with file_path.open("rb") as fh:
+        while True:
+            chunk = fh.read(chunk_size)
+            if not chunk:
+                break
+            yield chunk
+
+
+def extract_gemini_error(resp: httpx.Response, fallback: str) -> str:
+    try:
+        data = resp.json()
+        msg = data.get("error", {}).get("message")
+        if msg:
+            return msg
+    except Exception:
+        pass
+    return fallback
+
+
 async def upload_file_to_gemini(
     file_path: Path,
     api_key: str,
@@ -435,10 +576,9 @@ async def upload_file_to_gemini(
 
         upload_url = start_resp.headers.get("x-goog-upload-url")
         if not upload_url:
-            raise HTTPException(status_code=502, detail="Gemini no devolvió URL de subida resumable.")
+            raise HTTPException(status_code=502, detail="Gemini no devolvió URL de subida.")
 
-        # Step 2: Upload file bytes
-        raw_bytes = file_path.read_bytes()
+        # Step 2: Stream file bytes (keeps RAM flat on 512MB containers)
         upload_resp = await client.post(
             upload_url,
             headers={
@@ -446,7 +586,7 @@ async def upload_file_to_gemini(
                 "X-Goog-Upload-Offset": "0",
                 "X-Goog-Upload-Command": "upload, finalize",
             },
-            content=raw_bytes,
+            content=_file_chunk_stream(file_path),
         )
         if upload_resp.status_code >= 400:
             raise HTTPException(
@@ -460,7 +600,7 @@ async def upload_file_to_gemini(
         if not file_name:
             raise HTTPException(status_code=502, detail="Respuesta inesperada de Gemini Files API.")
 
-        # Step 3: Poll until ACTIVE (Gemini decodes video frames & audio track)
+        # Step 3: Poll until ACTIVE
         for _ in range(45):
             state = file_obj.get("state")
             if state == "ACTIVE":
@@ -472,7 +612,7 @@ async def upload_file_to_gemini(
             if state == "FAILED":
                 raise HTTPException(status_code=502, detail="Gemini no pudo procesar este formato de video.")
 
-            await asyncio.sleep(2.0)
+            await asyncio.sleep(1.5)
             poll_resp = await client.get(
                 f"{GEMINI_BASE}/v1beta/{file_name}",
                 headers={"x-goog-api-key": api_key},
@@ -484,44 +624,38 @@ async def upload_file_to_gemini(
                 )
             file_obj = poll_resp.json()
 
-        raise HTTPException(status_code=504, detail="Tiempo de espera agotado procesando el video en Gemini.")
+        raise HTTPException(status_code=504, detail="Tiempo de espera agotado procesando el video.")
 
 
-def extract_gemini_error(resp: httpx.Response, fallback: str) -> str:
-    try:
-        data = resp.json()
-        msg = data.get("error", {}).get("message")
-        if msg:
-            return msg
-    except Exception:
-        pass
-    return fallback
-
-
-async def call_gemini_generate(
+async def _single_gemini_call(
     api_key: str,
     model: str,
     contents: list[dict[str, Any]],
+    timeout_sec: float = 45.0,
 ) -> str:
     url = f"{GEMINI_BASE}/v1beta/models/{model}:generateContent"
-    async with httpx.AsyncClient(timeout=180.0) as client:
+    body: dict[str, Any] = {
+        "contents": contents,
+        "generationConfig": {
+            "thinkingConfig": {
+                "thinkingLevel": "LOW",
+            }
+        },
+    }
+
+    async with httpx.AsyncClient(timeout=timeout_sec) as client:
         resp = await client.post(
             url,
             headers={
                 "x-goog-api-key": api_key,
                 "Content-Type": "application/json",
             },
-            json={
-                "contents": contents,
-                "generationConfig": {
-                    "temperature": 0.35,
-                },
-            },
+            json=body,
         )
 
     if resp.status_code >= 400:
         raise HTTPException(
-            status_code=resp.status_code if resp.status_code in (400, 401, 403, 429) else 502,
+            status_code=resp.status_code if resp.status_code in (400, 401, 403, 404, 429) else 502,
             detail=extract_gemini_error(resp, f"Error de Gemini API (HTTP {resp.status_code})."),
         )
 
@@ -530,43 +664,48 @@ async def call_gemini_generate(
     if not candidates:
         block_reason = (data.get("promptFeedback") or {}).get("blockReason")
         if block_reason:
-            raise HTTPException(status_code=422, detail=f"Gemini bloqueó el análisis por política ({block_reason}).")
+            raise HTTPException(status_code=422, detail=f"Análisis bloqueado por política ({block_reason}).")
         raise HTTPException(status_code=502, detail="Gemini no devolvió texto de análisis.")
 
     parts = (candidates[0].get("content") or {}).get("parts") or []
-    text = "\n".join(p.get("text", "") for p in parts if p.get("text")).strip()
+    text = "\n".join(p.get("text", "") for p in parts if p.get("text") and not p.get("thought")).strip()
     if not text:
         raise HTTPException(status_code=502, detail="Gemini devolvió una respuesta vacía.")
     return text
 
 
+async def call_gemini_generate(
+    api_key: str,
+    model: str,
+    contents: list[dict[str, Any]],
+) -> tuple[str, str]:
+    try:
+        text = await _single_gemini_call(api_key, model, contents, timeout_sec=50.0)
+        return text, model
+    except httpx.TimeoutException:
+        if model != FALLBACK_MODEL:
+            text = await _single_gemini_call(api_key, FALLBACK_MODEL, contents, timeout_sec=50.0)
+            return text, FALLBACK_MODEL
+        raise HTTPException(status_code=504, detail="El análisis tardó demasiado. Intenta de nuevo.")
+    except HTTPException as exc:
+        if exc.status_code in (404, 502, 503, 504) and model != FALLBACK_MODEL:
+            text = await _single_gemini_call(api_key, FALLBACK_MODEL, contents, timeout_sec=50.0)
+            return text, FALLBACK_MODEL
+        raise
+
+
 # ---------------------------------------------------------------------------
-# Endpoints
+# Core Analysis Pipeline (shared by sync and async job endpoints)
 # ---------------------------------------------------------------------------
-@app.get("/")
-async def root() -> dict[str, Any]:
-    return {"ok": True, "service": "apps-video-lens-api"}
-
-
-@app.get("/health")
-async def health() -> dict[str, Any]:
-    return {
-        "ok": True,
-        "service": "apps-video-lens-api",
-        "yt_dlp": get_ytdlp_version(),
-        "ffmpeg": has_ffmpeg(),
-        "server_key_configured": bool(os.getenv("GEMINI_API_KEY", "").strip()),
-        "default_model": DEFAULT_MODEL,
-        "max_video_mb": MAX_VIDEO_MB,
-    }
-
-
-@app.post("/api/analyze")
-async def analyze_video_url(
+async def run_url_analysis_pipeline(
     req: AnalyzeRequest,
-    x_gemini_key: Optional[str] = Header(default=None),
+    api_key: str,
+    on_stage: Optional[Callable[[int, str], None]] = None,
 ) -> dict[str, Any]:
-    api_key = resolve_api_key(x_gemini_key)
+    def report_stage(idx: int, label: str) -> None:
+        if on_stage:
+            on_stage(idx, label)
+
     model = resolve_model(req.model)
     clean_url = validate_public_url(req.url)
     platform_key, platform_label = detect_platform(clean_url)
@@ -576,16 +715,14 @@ async def analyze_video_url(
         temp_dir = Path(tmp)
         cookie_path = write_optional_cookies(temp_dir)
 
-        # Path A: YouTube fast-path (native Gemini YouTube ingestion)
+        # Path A: YouTube ultra-fast path (oEmbed + native Gemini YouTube ingestion in parallel)
         yt_id = extract_youtube_id(clean_url)
         if yt_id:
             canonical_yt = f"https://www.youtube.com/watch?v={yt_id}"
-            metadata = await asyncio.to_thread(_run_ytdlp_metadata, canonical_yt, cookie_path)
-            if not metadata.get("thumbnail"):
-                metadata["thumbnail"] = f"https://i.ytimg.com/vi/{yt_id}/hqdefault.jpg"
-
+            report_stage(1, "Analizando video y audio de YouTube...")
+            meta_task = asyncio.create_task(fetch_youtube_oembed(canonical_yt, yt_id))
             try:
-                analysis = await call_gemini_generate(
+                analysis, used_model = await call_gemini_generate(
                     api_key=api_key,
                     model=model,
                     contents=[
@@ -598,9 +735,10 @@ async def analyze_video_url(
                         }
                     ],
                 )
+                metadata = await meta_task
                 return {
                     "ok": True,
-                    "model": model,
+                    "model": used_model,
                     "platform": platform_label,
                     "source_url": canonical_yt,
                     "metadata": metadata,
@@ -612,28 +750,29 @@ async def analyze_video_url(
                     },
                 }
             except HTTPException as exc:
-                # If API key is invalid or quota exceeded, propagate immediately
-                if exc.status_code in (401, 403, 429):
+                meta_task.cancel()
+                if exc.status_code in (400, 401, 403, 429):
                     raise
-                # Otherwise fall back to downloading via yt-dlp
+                # Fall through to yt-dlp download only if native ingestion failed
 
-        # Path B: Direct video file URL (.mp4/.mov/.webm)
+        # Path B: Direct video URL
+        report_stage(0, f"Extrayendo {platform_label}...")
         if platform_key == "direct_video":
             video_path = await download_direct_file(clean_url, temp_dir)
             metadata = {"title": Path(urlparse(clean_url).path).name or "Video directo"}
         else:
-            # Path C: Instagram Reels, TikTok, Facebook, X, Reddit, Vimeo, fallback YouTube, etc.
-            video_path, metadata = await asyncio.to_thread(
-                _run_ytdlp_download, clean_url, temp_dir, cookie_path
-            )
+            # Path C: Instagram Reels, TikTok, Facebook, X, Vimeo, Reddit, etc.
+            video_path, metadata = await download_social_video(clean_url, platform_key, temp_dir, cookie_path)
 
+        report_stage(1, "Procesando fotogramas y pista de audio...")
         uploaded = await upload_file_to_gemini(
             file_path=video_path,
             api_key=api_key,
             display_name=metadata.get("title") or platform_label,
         )
 
-        analysis = await call_gemini_generate(
+        report_stage(2, "Generando análisis...")
+        analysis, used_model = await call_gemini_generate(
             api_key=api_key,
             model=model,
             contents=[
@@ -654,7 +793,7 @@ async def analyze_video_url(
 
         return {
             "ok": True,
-            "model": model,
+            "model": used_model,
             "platform": platform_label,
             "source_url": clean_url,
             "metadata": metadata,
@@ -667,23 +806,89 @@ async def analyze_video_url(
         }
 
 
-@app.post("/api/upload-analyze")
-async def upload_and_analyze(
+# ---------------------------------------------------------------------------
+# Endpoints
+# ---------------------------------------------------------------------------
+@app.get("/")
+async def root() -> dict[str, Any]:
+    return {"ok": True, "service": "apps-video-lens-api"}
+
+
+@app.get("/health")
+async def health() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "service": "apps-video-lens-api",
+        "yt_dlp": CACHED_YTDLP_VERSION,
+        "ffmpeg": CACHED_HAS_FFMPEG,
+        "server_key_configured": bool(os.getenv("GEMINI_API_KEY", "").strip()),
+        "default_model": DEFAULT_MODEL,
+        "max_video_mb": MAX_VIDEO_MB,
+    }
+
+
+@app.post("/api/jobs")
+async def create_url_job(
+    req: AnalyzeRequest,
+    x_gemini_key: Optional[str] = Header(default=None),
+) -> dict[str, Any]:
+    """Starts an async URL analysis job and returns immediately (<50ms) so mobile browsers never time out."""
+    api_key = resolve_api_key(x_gemini_key)
+    validate_public_url(req.url)
+    prune_jobs()
+
+    job_id = uuid.uuid4().hex
+    JOBS[job_id] = {
+        "id": job_id,
+        "status": "running",
+        "stage": 0,
+        "stage_label": "Iniciando análisis...",
+        "result": None,
+        "error": None,
+        "created_at": time.time(),
+    }
+
+    async def _worker() -> None:
+        def _update(stage: int, label: str) -> None:
+            if job_id in JOBS:
+                JOBS[job_id]["stage"] = stage
+                JOBS[job_id]["stage_label"] = label
+
+        try:
+            res = await run_url_analysis_pipeline(req, api_key, on_stage=_update)
+            JOBS[job_id]["status"] = "done"
+            JOBS[job_id]["stage"] = 2
+            JOBS[job_id]["result"] = res
+        except HTTPException as exc:
+            JOBS[job_id]["status"] = "error"
+            JOBS[job_id]["error"] = exc.detail
+        except Exception as exc:
+            JOBS[job_id]["status"] = "error"
+            JOBS[job_id]["error"] = str(exc) or "Error inesperado procesando el video."
+
+    asyncio.create_task(_worker())
+    return {"ok": True, "job_id": job_id}
+
+
+@app.post("/api/upload-jobs")
+async def create_upload_job(
     file: UploadFile = File(...),
     mode: Literal["summary", "detailed", "transcript"] = Form("summary"),
     question: Optional[str] = Form(None),
     model: Optional[str] = Form(None),
     x_gemini_key: Optional[str] = Header(default=None),
 ) -> dict[str, Any]:
+    """Saves uploaded video to temp disk, then processes asynchronously to prevent mobile timeouts."""
     api_key = resolve_api_key(x_gemini_key)
     resolved_model = resolve_model(model)
-    prompt = build_prompt(mode, question)
+    prune_jobs()
 
-    with tempfile.TemporaryDirectory(prefix="vlens_up_") as tmp:
-        safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", file.filename or "video.mp4")
-        dest = Path(tmp) / safe_name
+    tmp_dir = Path(tempfile.mkdtemp(prefix="vlens_job_"))
+    safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", file.filename or "video.mp4")
+    dest = tmp_dir / safe_name
 
-        total = 0
+    total = 0
+    try:
         with dest.open("wb") as out:
             while True:
                 chunk = await file.read(1024 * 512)
@@ -691,54 +896,114 @@ async def upload_and_analyze(
                     break
                 total += len(chunk)
                 if total > MAX_VIDEO_BYTES:
+                    shutil.rmtree(tmp_dir, ignore_errors=True)
                     raise HTTPException(
                         status_code=413,
                         detail=f"El video supera el límite de {MAX_VIDEO_MB} MB.",
                     )
                 out.write(chunk)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise HTTPException(status_code=400, detail=f"Error recibiendo el archivo: {exc}") from exc
 
-        if total == 0:
-            raise HTTPException(status_code=400, detail="El archivo de video está vacío.")
+    if total == 0:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise HTTPException(status_code=400, detail="El archivo de video está vacío.")
 
-        uploaded = await upload_file_to_gemini(
-            file_path=dest,
-            api_key=api_key,
-            mime_type=file.content_type or "video/mp4",
-            display_name=safe_name,
-        )
+    orig_filename = file.filename or "Video subido"
+    content_type = file.content_type or "video/mp4"
+    job_id = uuid.uuid4().hex
+    JOBS[job_id] = {
+        "id": job_id,
+        "status": "running",
+        "stage": 1,
+        "stage_label": "Procesando fotogramas y pista de audio...",
+        "result": None,
+        "error": None,
+        "created_at": time.time(),
+    }
 
-        analysis = await call_gemini_generate(
-            api_key=api_key,
-            model=resolved_model,
-            contents=[
-                {
-                    "role": "user",
-                    "parts": [
-                        {
-                            "file_data": {
-                                "mime_type": uploaded["mime_type"],
-                                "file_uri": uploaded["uri"],
-                            }
-                        },
-                        {"text": prompt},
-                    ],
-                }
-            ],
-        )
+    async def _worker() -> None:
+        try:
+            prompt = build_prompt(mode, question)
+            uploaded = await upload_file_to_gemini(
+                file_path=dest,
+                api_key=api_key,
+                mime_type=content_type,
+                display_name=safe_name,
+            )
+            JOBS[job_id]["stage"] = 2
+            JOBS[job_id]["stage_label"] = "Generando análisis..."
+            analysis, used_model = await call_gemini_generate(
+                api_key=api_key,
+                model=resolved_model,
+                contents=[
+                    {
+                        "role": "user",
+                        "parts": [
+                            {
+                                "file_data": {
+                                    "mime_type": uploaded["mime_type"],
+                                    "file_uri": uploaded["uri"],
+                                }
+                            },
+                            {"text": prompt},
+                        ],
+                    }
+                ],
+            )
+            JOBS[job_id]["status"] = "done"
+            JOBS[job_id]["result"] = {
+                "ok": True,
+                "model": used_model,
+                "platform": "Archivo local",
+                "source_url": None,
+                "metadata": {"title": orig_filename},
+                "analysis": analysis,
+                "session": {
+                    "kind": "gemini_file",
+                    "file_uri": uploaded["uri"],
+                    "mime_type": uploaded["mime_type"],
+                },
+            }
+        except HTTPException as exc:
+            JOBS[job_id]["status"] = "error"
+            JOBS[job_id]["error"] = exc.detail
+        except Exception as exc:
+            JOBS[job_id]["status"] = "error"
+            JOBS[job_id]["error"] = str(exc) or "Error inesperado procesando el archivo."
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
 
-        return {
-            "ok": True,
-            "model": resolved_model,
-            "platform": "Archivo local",
-            "source_url": None,
-            "metadata": {"title": file.filename or "Video subido"},
-            "analysis": analysis,
-            "session": {
-                "kind": "gemini_file",
-                "file_uri": uploaded["uri"],
-                "mime_type": uploaded["mime_type"],
-            },
-        }
+    asyncio.create_task(_worker())
+    return {"ok": True, "job_id": job_id}
+
+
+@app.get("/api/jobs/{job_id}")
+async def get_job_status(job_id: str) -> dict[str, Any]:
+    job = JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Trabajo expirado o no encontrado.")
+    return {
+        "ok": True,
+        "id": job["id"],
+        "status": job["status"],
+        "stage": job["stage"],
+        "stage_label": job["stage_label"],
+        "result": job["result"],
+        "error": job["error"],
+    }
+
+
+@app.post("/api/analyze")
+async def analyze_video_url(
+    req: AnalyzeRequest,
+    x_gemini_key: Optional[str] = Header(default=None),
+) -> dict[str, Any]:
+    api_key = resolve_api_key(x_gemini_key)
+    return await run_url_analysis_pipeline(req, api_key)
 
 
 @app.post("/api/chat")
@@ -773,5 +1038,5 @@ async def chat_about_video(
 
     contents.append({"role": "user", "parts": [{"text": req.question.strip()}]})
 
-    answer = await call_gemini_generate(api_key=api_key, model=model, contents=contents)
+    answer, _ = await call_gemini_generate(api_key=api_key, model=model, contents=contents)
     return {"ok": True, "answer": answer}

@@ -9,14 +9,14 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Video Lens" />
-  <link rel="icon" type="image/svg+xml" href="../../assets/icons/icon.svg" />
-  <link rel="apple-touch-icon" href="../../assets/icons/icon.svg" />
+  <link rel="icon" type="image/svg+xml" href="../../assets/icons/icon.svg?v=4" />
+  <link rel="apple-touch-icon" href="../../assets/icons/icon.svg?v=4" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="../../assets/css/apps-core.css" />
-  <link rel="stylesheet" href="./app.css" />
-  <script src="../../assets/js/apps-core.js"></script>
+  <link rel="stylesheet" href="../../assets/css/apps-core.css?v=4" />
+  <link rel="stylesheet" href="./app.css?v=4" />
+  <script src="../../assets/js/apps-core.js?v=4"></script>
 </head>
 <body>
   <header class="topbar">
@@ -82,7 +82,7 @@
             autocomplete="off"
             autocapitalize="off"
             spellcheck="false"
-            placeholder="Pega un link de Reels, TikTok, YouTube o FB"
+            placeholder="https://..."
           />
           <button id="clearUrlBtn" class="url-clear-btn hidden" type="button" aria-label="Limpiar enlace">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
@@ -108,7 +108,7 @@
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
           </div>
           <div class="dropzone-title">Elegir desde Fotos o Archivos</div>
-          <div class="dropzone-sub">MP4 · MOV · WEBM · Hasta 150 MB</div>
+          <div class="dropzone-sub">MP4 · MOV · WEBM · Hasta 100 MB</div>
         </div>
 
         <div id="filePreviewBox" class="file-preview hidden">
@@ -255,6 +255,6 @@
     </section>
   </main>
 
-  <script src="./app.js"></script>
+  <script src="./app.js?v=4"></script>
 </body>
 </html>

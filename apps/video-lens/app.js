@@ -1,15 +1,16 @@
 /* ==========================================================================
-   Apps by SR · Video Lens — Client Controller
-   Zero-config connection to apps-video-lens-api on Render (Gemini 3.8 Flash)
+   Apps by SR · Video Lens — Client Controller (Async Job Engine v2)
+   Zero-timeout architecture for iOS Safari: starts background jobs on Render
+   (<50ms) and polls real-time stages every 1.2s using Gemini 3.6 Flash.
    ========================================================================== */
 
 (function () {
   'use strict';
 
   const API_BASE = 'https://apps-video-lens-api.onrender.com';
-  const DEFAULT_MODEL = 'gemini-3.8-flash';
+  const DEFAULT_MODEL = 'gemini-3.6-flash';
   const HISTORY_KEY = 'vlens_history_v1';
-  const MAX_FILE_MB = 150;
+  const MAX_FILE_MB = 100;
 
   const esc = window.APPS.escapeHtml;
   const toast = window.APPS.toast;
@@ -24,7 +25,6 @@
     selectedFile: null,
     selectedFileUrl: null,
     abortController: null,
-    stepTimers: [],
     currentReport: null,
     history: loadHistory(),
   };
@@ -111,7 +111,7 @@
     try {
       localStorage.setItem(HISTORY_KEY, JSON.stringify(state.history));
     } catch (_) {
-      /* ignore storage quota errors */
+      /* ignore quota errors */
     }
     renderHistory();
   }
@@ -137,7 +137,7 @@
   }
 
   async function fetchWithColdStartRetry(url, options, onWaking) {
-    const maxAttempts = 3;
+    const maxAttempts = 5;
     let lastError = null;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -159,7 +159,67 @@
       }
     }
 
-    throw lastError || new Error('El servidor está despertando. Intenta de nuevo en unos segundos.');
+    throw lastError || new Error('El servidor está arrancando. Intenta de nuevo en unos segundos.');
+  }
+
+  async function pollJobUntilDone(jobId, signal) {
+    const startedAt = Date.now();
+    const maxDurationMs = 180000; // 3 minutes ceiling
+    let consecutiveNetErrors = 0;
+
+    while (Date.now() - startedAt < maxDurationMs) {
+      await sleep(1200, signal);
+
+      try {
+        const resp = await fetch(`${API_BASE}/api/jobs/${encodeURIComponent(jobId)}`, {
+          method: 'GET',
+          cache: 'no-store',
+          signal,
+        });
+
+        if (resp.status === 502 || resp.status === 503 || resp.status === 504) {
+          consecutiveNetErrors += 1;
+          if (consecutiveNetErrors >= 6) {
+            throw new Error('El servidor se reinició mientras procesaba el video. Intenta de nuevo.');
+          }
+          continue;
+        }
+
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          throw new Error(data?.detail || `Error consultando estado (HTTP ${resp.status}).`);
+        }
+
+        consecutiveNetErrors = 0;
+
+        if (typeof data.stage === 'number') {
+          setProgressStage(data.stage);
+        }
+        if (data.stage_label) {
+          el.progressText.textContent = data.stage_label;
+        }
+
+        if (data.status === 'done' && data.result) {
+          return data.result;
+        }
+        if (data.status === 'error') {
+          throw new Error(data.error || 'No se pudo procesar este video.');
+        }
+      } catch (err) {
+        if (err && err.name === 'AbortError') throw err;
+        // Tolerate brief mobile network hiccups while polling
+        if (err instanceof TypeError || /load failed|failed to fetch|network/i.test(String(err?.message || ''))) {
+          consecutiveNetErrors += 1;
+          if (consecutiveNetErrors >= 6) {
+            throw new Error('Se interrumpió la conexión de red en tu dispositivo. Intenta de nuevo.');
+          }
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    throw new Error('El video tardó demasiado en procesarse. Prueba con un clip más corto o súbelo en Archivo.');
   }
 
   // -------------------------------------------------------------------------
@@ -327,7 +387,7 @@
   }
 
   // -------------------------------------------------------------------------
-  // UI State Helpers & 3-Step Optical Scan Progress
+  // UI State Helpers & Real-Time 3-Step Optical Progress
   // -------------------------------------------------------------------------
   function updateUrlPreviewState() {
     const val = el.videoUrlInput.value.trim();
@@ -351,7 +411,7 @@
 
     el.platformPill.textContent = info.label;
     el.platformPill.classList.add('ok');
-    el.platformHint.textContent = 'Listo para escanear visión y audio';
+    el.platformHint.textContent = 'Listo para analizar';
   }
 
   function switchTab(tab) {
@@ -367,11 +427,6 @@
     haptic(10);
   }
 
-  function clearStepTimers() {
-    state.stepTimers.forEach((t) => clearTimeout(t));
-    state.stepTimers = [];
-  }
-
   function setProgressStage(activeIndex) {
     el.pSteps.forEach((stepEl, idx) => {
       stepEl.classList.toggle('done', idx < activeIndex);
@@ -382,25 +437,12 @@
   function setLoading(loading, stepText, subText) {
     el.analyzeBtn.disabled = loading;
     el.progressCard.classList.toggle('hidden', !loading);
-    clearStepTimers();
 
     if (loading) {
       el.errorCard.classList.add('hidden');
       el.progressText.textContent = stepText || 'Analizando video...';
       if (subText) el.progressSub.textContent = subText;
       setProgressStage(0);
-
-      state.stepTimers.push(
-        setTimeout(() => {
-          setProgressStage(1);
-          el.progressText.textContent = 'Inspeccionando imagen y audio...';
-        }, 4200),
-        setTimeout(() => {
-          setProgressStage(2);
-          el.progressText.textContent = 'Estructurando el análisis...';
-        }, 10500)
-      );
-
       el.progressCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
   }
@@ -448,7 +490,7 @@
   }
 
   // -------------------------------------------------------------------------
-  // Main Analysis Flow
+  // Main Async Job Flows
   // -------------------------------------------------------------------------
   async function runAnalysis() {
     hideError();
@@ -494,8 +536,8 @@
       'Obteniendo el video y su pista de audio para análisis multimodal.'
     );
 
-    const resp = await fetchWithColdStartRetry(
-      `${API_BASE}/api/analyze`,
+    const startResp = await fetchWithColdStartRetry(
+      `${API_BASE}/api/jobs`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -508,15 +550,17 @@
         signal,
       },
       () => {
-        el.progressText.textContent = 'Activando el motor...';
-        el.progressSub.textContent = 'El servidor estaba en reposo y ya está arrancando. Reintentando automáticamente...';
+        el.progressText.textContent = 'Activando el servidor...';
+        el.progressSub.textContent = 'Estaba en reposo y ya está arrancando. Reintentando automáticamente...';
       }
     );
 
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok || !data.ok) {
-      throw new Error(data?.detail || `No se pudo procesar el enlace (HTTP ${resp.status}).`);
+    const startData = await startResp.json().catch(() => ({}));
+    if (!startResp.ok || !startData.job_id) {
+      throw new Error(startData?.detail || `No se pudo iniciar el análisis (HTTP ${startResp.status}).`);
     }
+
+    const data = await pollJobUntilDone(startData.job_id, signal);
 
     presentReport(
       {
@@ -559,23 +603,25 @@
     if (question) fd.append('question', question);
     fd.append('model', DEFAULT_MODEL);
 
-    const resp = await fetchWithColdStartRetry(
-      `${API_BASE}/api/upload-analyze`,
+    const startResp = await fetchWithColdStartRetry(
+      `${API_BASE}/api/upload-jobs`,
       {
         method: 'POST',
         body: fd,
         signal,
       },
       () => {
-        el.progressText.textContent = 'Activando el motor...';
-        el.progressSub.textContent = 'El servidor estaba en reposo y ya está arrancando. Reintentando automáticamente...';
+        el.progressText.textContent = 'Activando el servidor...';
+        el.progressSub.textContent = 'Estaba en reposo y ya está arrancando. Reintentando automáticamente...';
       }
     );
 
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok || !data.ok) {
-      throw new Error(data?.detail || `No se pudo procesar el archivo (HTTP ${resp.status}).`);
+    const startData = await startResp.json().catch(() => ({}));
+    if (!startResp.ok || !startData.job_id) {
+      throw new Error(startData?.detail || `No se pudo subir el archivo (HTTP ${startResp.status}).`);
     }
+
+    const data = await pollJobUntilDone(startData.job_id, signal);
 
     presentReport(
       {
