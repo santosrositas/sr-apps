@@ -31,13 +31,6 @@
       </div>
 
       <div class="topbar-actions">
-        <button id="statusChip" class="status-chip" type="button" title="Estado de conexión y ajustes">
-          <span id="statusDot" class="status-dot muted" aria-hidden="true"></span>
-          <span id="statusLabel">Configurar</span>
-        </button>
-        <button id="openSettingsBtn" class="icon-btn" type="button" aria-label="Ajustes">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
-        </button>
         <button id="themeToggle" class="icon-btn" type="button" aria-label="Cambiar tema"></button>
       </div>
     </div>
@@ -48,19 +41,8 @@
       <span class="eyebrow">01 · MULTIMODAL IA</span>
       <h1 class="page-title">Video Lens</h1>
       <p class="page-lead">
-        Pega un enlace de YouTube, Reels, TikTok o Facebook (o sube un clip). La IA analiza la imagen y el audio para decirte exactamente de qué habla.
+        Pega un enlace de YouTube, Reels, TikTok o Facebook (o sube un clip). La IA ve las imágenes y escucha el audio para decirte exactamente de qué habla.
       </p>
-    </section>
-
-    <!-- Calm setup reminder shown only when neither API key nor Backend is configured -->
-    <section id="setupBanner" class="setup-banner hidden" aria-label="Configuración inicial">
-      <div class="setup-banner-copy">
-        <div class="setup-banner-title">Conecta tu motor de IA para comenzar</div>
-        <div class="setup-banner-sub">
-          Agrega tu API Key gratuita de Google Gemini (YouTube y archivos al instante) o tu servidor Video Lens (Reels, TikTok y Facebook).
-        </div>
-      </div>
-      <button id="bannerConfigBtn" class="btn btn-accent btn-sm" type="button">Configurar</button>
     </section>
 
     <!-- Main Analyzer Card -->
@@ -80,7 +62,6 @@
       <div id="panelLink" class="field-group">
         <label class="field-label" for="videoUrlInput">
           <span>Enlace del video</span>
-          <span class="eyebrow">YouTube · Reels · TikTok · FB · X</span>
         </label>
         <div class="url-box">
           <input
@@ -91,7 +72,7 @@
             autocomplete="off"
             autocapitalize="off"
             spellcheck="false"
-            placeholder="https://www.instagram.com/reel/... o YouTube"
+            placeholder="https://www.instagram.com/reel/..."
           />
           <button id="clearUrlBtn" class="url-clear-btn hidden" type="button" aria-label="Limpiar enlace">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
@@ -99,19 +80,9 @@
           <button id="pasteUrlBtn" class="url-action-btn" type="button">Pegar</button>
         </div>
 
-        <div id="platformRow" class="platform-row hidden">
-          <span id="platformPill" class="platform-pill"></span>
-          <span id="platformHint" class="platform-hint"></span>
-        </div>
-
-        <div id="serverRequiredCallout" class="inline-callout hidden">
-          <p>
-            <strong>Instagram, TikTok, Facebook y X</strong> bloquean la lectura directa desde el navegador. Conecta tu motor <strong>Video Lens Server</strong> (despliegue gratuito en 2 min) para leer estos enlaces con un solo toque, o analiza el video guardado desde la pestaña <strong>Archivo</strong>.
-          </p>
-          <div class="inline-callout-actions">
-            <button id="calloutConfigServerBtn" class="btn btn-accent btn-sm" type="button">Conectar motor</button>
-            <button id="calloutSwitchFileBtn" class="btn btn-ghost btn-sm" type="button">Subir archivo</button>
-          </div>
+        <div id="platformRow" class="platform-row">
+          <span id="platformPill" class="platform-pill hidden"></span>
+          <span id="platformHint" class="platform-hint">YouTube · Reels · TikTok · Facebook · X · Vimeo</span>
         </div>
       </div>
 
@@ -119,7 +90,6 @@
       <div id="panelFile" class="field-group hidden">
         <span class="field-label">
           <span>Video guardado en tu dispositivo</span>
-          <span class="eyebrow">MP4 · MOV · WEBM</span>
         </span>
 
         <div id="dropzone" class="dropzone">
@@ -128,7 +98,7 @@
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
           </div>
           <div class="dropzone-title">Elegir video desde Fotos o Archivos</div>
-          <div id="fileLimitHint" class="dropzone-sub">Hasta 18 MB directo en navegador (o 150 MB con motor conectado)</div>
+          <div class="dropzone-sub">MP4, MOV o WEBM · Hasta 150 MB</div>
         </div>
 
         <div id="filePreviewBox" class="file-preview hidden">
@@ -198,7 +168,6 @@
           <div class="result-badges">
             <span id="resultPlatform" class="mono-tag"></span>
             <span id="resultModeBadge" class="mono-tag"></span>
-            <span id="resultModelBadge" class="mono-tag"></span>
           </div>
           <h2 id="resultTitle" class="result-title"></h2>
           <div id="resultSub" class="result-sub"></div>
@@ -240,83 +209,6 @@
       <div id="historyList" class="history-list"></div>
     </section>
   </main>
-
-  <!-- Settings Modal / Sheet -->
-  <div id="settingsBackdrop" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
-    <div class="modal-sheet">
-      <div class="modal-head">
-        <h2 id="settingsTitle" class="modal-title">Ajustes de Video Lens</h2>
-        <button id="closeSettingsBtn" class="icon-btn" type="button" aria-label="Cerrar">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
-        </button>
-      </div>
-
-      <div class="setting-block">
-        <label class="field-label" for="geminiKeyInput">
-          <span>API Key de Google Gemini</span>
-          <span class="eyebrow">LOCAL EN TU DISPOSITIVO</span>
-        </label>
-        <div class="setting-input-row">
-          <input
-            id="geminiKeyInput"
-            class="setting-input"
-            type="password"
-            autocomplete="off"
-            placeholder="AIza..."
-          />
-          <button id="toggleKeyVisBtn" class="btn btn-ghost btn-sm" type="button" style="height:42px;">Ver</button>
-        </div>
-        <p class="setting-help">
-          Obtén una clave gratis en <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a>. Permite analizar YouTube y archivos al instante. Si tu servidor ya tiene <code>GEMINI_API_KEY</code> configurada, puedes dejar este campo vacío.
-        </p>
-      </div>
-
-      <div class="setting-block">
-        <label class="field-label" for="backendUrlInput">
-          <span>Motor de extracción (Reels / TikTok / Facebook / X)</span>
-          <span class="eyebrow">OPCIONAL</span>
-        </label>
-        <div class="setting-input-row">
-          <input
-            id="backendUrlInput"
-            class="setting-input"
-            type="url"
-            inputmode="url"
-            autocomplete="off"
-            placeholder="https://apps-video-lens-api.onrender.com"
-          />
-          <button id="testServerBtn" class="btn btn-ghost btn-sm" type="button" style="height:42px;">Probar</button>
-        </div>
-        <div id="serverDiag" class="server-diag hidden"></div>
-
-        <details class="deploy-details">
-          <summary>¿Cómo activar el motor gratis en 2 minutos?</summary>
-          <ol>
-            <li>Abre <a href="https://dashboard.render.com/blueprints" target="_blank" rel="noopener noreferrer">Render Blueprints</a> e inicia sesión con GitHub.</li>
-            <li>Pulsa <strong>New Blueprint Instance</strong> y selecciona <code>santosrositas/sr-apps</code>.</li>
-            <li>Render detectará <code>render.yaml</code> automáticamente en el plan <strong>Free</strong>. Pega tu <code>GEMINI_API_KEY</code> y pulsa <strong>Apply</strong>.</li>
-            <li>Copia la URL <code>https://...onrender.com</code> aquí arriba y pulsa <strong>Probar</strong>.</li>
-          </ol>
-        </details>
-      </div>
-
-      <div class="setting-block">
-        <label class="field-label" for="modelSelect">
-          <span>Modelo de IA</span>
-        </label>
-        <select id="modelSelect" class="setting-select">
-          <option value="gemini-2.5-flash">Gemini 2.5 Flash — Recomendado (rápido, visión + audio)</option>
-          <option value="gemini-2.5-pro">Gemini 2.5 Pro — Máxima profundidad analítica</option>
-          <option value="gemini-2.5-flash-lite">Gemini 2.5 Flash-Lite — Ultra ligero</option>
-        </select>
-      </div>
-
-      <div class="modal-foot">
-        <button id="cancelSettingsBtn" class="btn btn-ghost btn-sm" type="button">Cancelar</button>
-        <button id="saveSettingsBtn" class="btn btn-accent btn-sm" type="button">Guardar cambios</button>
-      </div>
-    </div>
-  </div>
 
   <script src="./app.js"></script>
 </body>

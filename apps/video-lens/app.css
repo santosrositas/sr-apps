@@ -3,63 +3,8 @@
    Inherits all palette, typography & surface tokens from apps-core.css
    ========================================================================== */
 
-.status-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  height: 32px;
-  padding: 0 11px;
-  border-radius: var(--r-pill);
-  border: 1px solid var(--hair);
-  background: var(--card);
-  font-family: var(--mono);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  color: var(--ink-2);
-  transition: border-color 0.18s var(--ease), color 0.18s var(--ease);
-}
-
-.status-chip:hover {
-  border-color: var(--hair-2);
-  color: var(--ink);
-}
-
 .vl-head {
   margin-bottom: 22px;
-}
-
-/* Setup prompt banner (calm, non-intrusive) */
-.setup-banner {
-  margin-bottom: 18px;
-  padding: 16px 18px;
-  border-radius: var(--r);
-  border: 1px solid var(--hair);
-  background: var(--card);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  flex-wrap: wrap;
-}
-
-.setup-banner-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-  flex: 1 1 240px;
-}
-
-.setup-banner-title {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--ink);
-}
-
-.setup-banner-sub {
-  font-size: 13px;
-  color: var(--ink-2);
 }
 
 /* Main Analyzer Card */
@@ -118,7 +63,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--ink-2);
 }
@@ -156,7 +101,7 @@
 
 .url-action-btn {
   height: 34px;
-  padding: 0 11px;
+  padding: 0 12px;
   border-radius: 8px;
   background: var(--card);
   border: 1px solid var(--hair);
@@ -192,18 +137,17 @@
 .platform-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px;
-  min-height: 24px;
+  min-height: 22px;
 }
 
 .platform-pill {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   font-family: var(--mono);
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
   color: var(--ink-2);
   background: var(--surface);
@@ -225,32 +169,10 @@
 }
 
 .platform-hint {
-  font-size: 12.5px;
+  font-family: var(--mono);
+  font-size: 11px;
   color: var(--ink-3);
-}
-
-/* Inline Callout (e.g. non-YT without server) */
-.inline-callout {
-  padding: 13px 15px;
-  border-radius: var(--r-sm);
-  border: 1px solid var(--hair);
-  background: var(--paper-2);
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.inline-callout p {
-  margin: 0;
-  font-size: 13px;
-  color: var(--ink-2);
-  line-height: 1.5;
-}
-
-.inline-callout-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+  letter-spacing: 0.03em;
 }
 
 /* File Upload Dropzone */
@@ -767,159 +689,6 @@ a.ts-chip:hover {
   color: var(--ink-3);
 }
 
-/* Settings Modal / Bottom Sheet */
-.modal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 70;
-  background: rgba(10, 12, 14, 0.56);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.22s var(--ease);
-}
-
-.modal-backdrop.open {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.modal-sheet {
-  width: 100%;
-  max-width: 540px;
-  max-height: 90dvh;
-  overflow-y: auto;
-  background: var(--card);
-  border: 1px solid var(--hair);
-  border-radius: var(--r-lg) var(--r-lg) 0 0;
-  padding: 20px 20px calc(24px + env(safe-area-inset-bottom));
-  box-shadow: var(--shadow-lg);
-  transform: translateY(24px);
-  transition: transform 0.26s var(--ease);
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-}
-
-.modal-backdrop.open .modal-sheet {
-  transform: translateY(0);
-}
-
-.modal-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--hair);
-}
-
-.modal-title {
-  margin: 0;
-  font-size: 17px;
-  font-weight: 700;
-}
-
-.setting-block {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-
-.setting-input-row {
-  display: flex;
-  gap: 8px;
-}
-
-.setting-input,
-.setting-select {
-  width: 100%;
-  height: 42px;
-  padding: 0 12px;
-  border-radius: var(--r-sm);
-  border: 1px solid var(--hair);
-  background: var(--surface);
-  font-size: 14px;
-  color: var(--ink);
-  outline: none;
-}
-
-.setting-input:focus,
-.setting-select:focus {
-  border-color: var(--ink-2);
-  background: var(--card);
-}
-
-.setting-help {
-  margin: 0;
-  font-size: 12.5px;
-  color: var(--ink-3);
-  line-height: 1.5;
-}
-
-.setting-help a {
-  color: var(--accent);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-
-.server-diag {
-  padding: 11px 13px;
-  border-radius: var(--r-sm);
-  border: 1px solid var(--hair);
-  background: var(--surface);
-  font-family: var(--mono);
-  font-size: 11.5px;
-  color: var(--ink-2);
-  line-height: 1.6;
-}
-
-.server-diag.ok {
-  border-color: var(--accent);
-  color: var(--ink);
-}
-
-.server-diag.err {
-  border-color: var(--bad);
-  color: var(--bad);
-}
-
-.deploy-details {
-  border: 1px solid var(--hair);
-  border-radius: var(--r-sm);
-  background: var(--paper-2);
-  padding: 11px 13px;
-  font-size: 12.5px;
-  color: var(--ink-2);
-}
-
-.deploy-details summary {
-  cursor: pointer;
-  font-weight: 600;
-  color: var(--ink);
-}
-
-.deploy-details ol {
-  margin: 10px 0 0;
-  padding-left: 18px;
-  line-height: 1.55;
-}
-
-.deploy-details li {
-  margin-bottom: 5px;
-}
-
-.modal-foot {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  padding-top: 8px;
-  border-top: 1px solid var(--hair);
-}
-
 .hidden {
   display: none !important;
 }
@@ -927,6 +696,4 @@ a.ts-chip:hover {
 @media (min-width: 640px) {
   .analyzer-card { padding: 24px; }
   .report-body { padding: 24px 26px; }
-  .modal-backdrop { align-items: center; padding: 20px; }
-  .modal-sheet { border-radius: var(--r-lg); padding: 24px; }
 }

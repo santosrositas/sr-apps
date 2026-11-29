@@ -1,17 +1,16 @@
 /* ==========================================================================
-   AP.P.S · Video Lens — Client Controller
-   Multimodal video understanding (vision + audio) via Gemini API & optional
-   yt-dlp extraction backend for Instagram Reels, TikTok, Facebook, X, etc.
+   AP.P.S · Video Lens — Client Controller (Zero-Config Server-Backed)
+   Connects directly to the pre-configured Video Lens API on Render so no
+   API keys or setup screens are ever exposed inside the app.
    ========================================================================== */
 
 (function () {
   'use strict';
 
-  const SETTINGS_KEY = 'vlens_settings_v1';
+  const API_BASE = 'https://apps-video-lens-api.onrender.com';
+  const DEFAULT_MODEL = 'gemini-2.5-flash';
   const HISTORY_KEY = 'vlens_history_v1';
-  const GEMINI_BASE = 'https://generativelanguage.googleapis.com';
-  const MAX_DIRECT_FILE_MB = 18;
-  const MAX_SERVER_FILE_MB = 150;
+  const MAX_FILE_MB = 150;
 
   const esc = window.APPS.escapeHtml;
   const toast = window.APPS.toast;
@@ -25,10 +24,8 @@
     mode: 'summary',   // 'summary' | 'detailed' | 'transcript'
     selectedFile: null,
     selectedFileUrl: null,
-    settings: loadSettings(),
-    serverHealth: null, // null | { ok, yt_dlp, ffmpeg, server_key_configured, ... }
     abortController: null,
-    currentReport: null, // { title, platform, mode, model, sourceUrl, youtubeId, analysis, session, inlineFile, historyTurns }
+    currentReport: null,
     history: loadHistory(),
   };
 
@@ -36,14 +33,6 @@
   // DOM Elements
   // -------------------------------------------------------------------------
   const el = {
-    statusChip: document.getElementById('statusChip'),
-    statusDot: document.getElementById('statusDot'),
-    statusLabel: document.getElementById('statusLabel'),
-    openSettingsBtn: document.getElementById('openSettingsBtn'),
-
-    setupBanner: document.getElementById('setupBanner'),
-    bannerConfigBtn: document.getElementById('bannerConfigBtn'),
-
     tabLink: document.getElementById('tabLink'),
     tabFile: document.getElementById('tabFile'),
     panelLink: document.getElementById('panelLink'),
@@ -52,16 +41,11 @@
     videoUrlInput: document.getElementById('videoUrlInput'),
     clearUrlBtn: document.getElementById('clearUrlBtn'),
     pasteUrlBtn: document.getElementById('pasteUrlBtn'),
-    platformRow: document.getElementById('platformRow'),
     platformPill: document.getElementById('platformPill'),
     platformHint: document.getElementById('platformHint'),
-    serverRequiredCallout: document.getElementById('serverRequiredCallout'),
-    calloutConfigServerBtn: document.getElementById('calloutConfigServerBtn'),
-    calloutSwitchFileBtn: document.getElementById('calloutSwitchFileBtn'),
 
     dropzone: document.getElementById('dropzone'),
     videoFileInput: document.getElementById('videoFileInput'),
-    fileLimitHint: document.getElementById('fileLimitHint'),
     filePreviewBox: document.getElementById('filePreviewBox'),
     filePreviewVideo: document.getElementById('filePreviewVideo'),
     filePreviewName: document.getElementById('filePreviewName'),
@@ -84,7 +68,6 @@
     resultThumb: document.getElementById('resultThumb'),
     resultPlatform: document.getElementById('resultPlatform'),
     resultModeBadge: document.getElementById('resultModeBadge'),
-    resultModelBadge: document.getElementById('resultModelBadge'),
     resultTitle: document.getElementById('resultTitle'),
     resultSub: document.getElementById('resultSub'),
     reportBody: document.getElementById('reportBody'),
@@ -101,49 +84,11 @@
     historySection: document.getElementById('historySection'),
     historyList: document.getElementById('historyList'),
     clearHistoryBtn: document.getElementById('clearHistoryBtn'),
-
-    settingsBackdrop: document.getElementById('settingsBackdrop'),
-    closeSettingsBtn: document.getElementById('closeSettingsBtn'),
-    cancelSettingsBtn: document.getElementById('cancelSettingsBtn'),
-    saveSettingsBtn: document.getElementById('saveSettingsBtn'),
-    geminiKeyInput: document.getElementById('geminiKeyInput'),
-    toggleKeyVisBtn: document.getElementById('toggleKeyVisBtn'),
-    backendUrlInput: document.getElementById('backendUrlInput'),
-    testServerBtn: document.getElementById('testServerBtn'),
-    serverDiag: document.getElementById('serverDiag'),
-    modelSelect: document.getElementById('modelSelect'),
   };
 
   // -------------------------------------------------------------------------
-  // Storage
+  // Storage & Silent Server Wake-Up
   // -------------------------------------------------------------------------
-  function loadSettings() {
-    const defaults = {
-      geminiKey: '',
-      backendUrl: '',
-      model: 'gemini-2.5-flash',
-    };
-    try {
-      const parsed = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
-      return {
-        geminiKey: String(parsed.geminiKey || '').trim(),
-        backendUrl: normalizeBackendUrl(parsed.backendUrl || ''),
-        model: parsed.model || defaults.model,
-      };
-    } catch (_) {
-      return defaults;
-    }
-  }
-
-  function saveSettingsToStorage(next) {
-    state.settings = {
-      geminiKey: String(next.geminiKey || '').trim(),
-      backendUrl: normalizeBackendUrl(next.backendUrl || ''),
-      model: next.model || 'gemini-2.5-flash',
-    };
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify(state.settings));
-  }
-
   function loadHistory() {
     try {
       const list = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
@@ -163,14 +108,55 @@
     renderHistory();
   }
 
-  function normalizeBackendUrl(raw) {
-    const trimmed = String(raw || '').trim();
-    if (!trimmed) return '';
-    return trimmed.replace(/\/+$/, '');
+  function warmUpServer() {
+    // Silent wake-up ping so Render Free is already warm when the user taps Analyze
+    fetch(`${API_BASE}/health`, { method: 'GET', cache: 'no-store' }).catch(() => {});
+  }
+
+  function sleep(ms, signal) {
+    return new Promise((resolve, reject) => {
+      const id = setTimeout(resolve, ms);
+      if (signal) {
+        signal.addEventListener(
+          'abort',
+          () => {
+            clearTimeout(id);
+            reject(new DOMException('Aborted', 'AbortError'));
+          },
+          { once: true }
+        );
+      }
+    });
+  }
+
+  async function fetchWithColdStartRetry(url, options, onWaking) {
+    const maxAttempts = 3;
+    let lastError = null;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const resp = await fetch(url, options);
+        if ((resp.status === 502 || resp.status === 503 || resp.status === 504) && attempt < maxAttempts) {
+          if (onWaking) onWaking(attempt);
+          await sleep(4500, options.signal);
+          continue;
+        }
+        return resp;
+      } catch (err) {
+        if (err && err.name === 'AbortError') throw err;
+        lastError = err;
+        if (attempt < maxAttempts) {
+          if (onWaking) onWaking(attempt);
+          await sleep(4000, options.signal);
+        }
+      }
+    }
+
+    throw lastError || new Error('El servidor está despertando. Intenta de nuevo en unos segundos.');
   }
 
   // -------------------------------------------------------------------------
-  // Platform Detection & YouTube Parsing
+  // Platform Detection & Formatting
   // -------------------------------------------------------------------------
   function extractYoutubeId(rawUrl) {
     let parsed;
@@ -207,11 +193,11 @@
     try {
       parsed = new URL(cleaned);
     } catch (_) {
-      return { key: 'invalid', label: 'Enlace inválido', directSupported: false, needsBackend: false };
+      return { key: 'invalid', label: 'Enlace inválido' };
     }
 
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      return { key: 'invalid', label: 'Debe empezar con https://', directSupported: false, needsBackend: false };
+      return { key: 'invalid', label: 'Debe empezar con https://' };
     }
 
     const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
@@ -223,100 +209,24 @@
         key: 'youtube',
         label: path.includes('/shorts/') ? 'YouTube Shorts' : 'YouTube',
         youtubeId: ytId,
-        canonicalUrl: `https://www.youtube.com/watch?v=${ytId}`,
-        directSupported: true,
-        needsBackend: false,
       };
     }
-
-    if (/\.(mp4|mov|webm|m4v)(\?.*)?$/i.test(path)) {
-      return {
-        key: 'direct_video',
-        label: 'Video directo',
-        directSupported: true,
-        needsBackend: false,
-      };
-    }
-
     if (host.includes('instagram.com') || host.includes('instagr.am')) {
-      return {
-        key: 'instagram',
-        label: path.includes('/reel') ? 'Instagram Reels' : 'Instagram',
-        directSupported: false,
-        needsBackend: true,
-      };
+      return { key: 'instagram', label: path.includes('/reel') ? 'Instagram Reels' : 'Instagram' };
     }
-    if (host.includes('tiktok.com')) {
-      return { key: 'tiktok', label: 'TikTok', directSupported: false, needsBackend: true };
-    }
+    if (host.includes('tiktok.com')) return { key: 'tiktok', label: 'TikTok' };
     if (host.includes('facebook.com') || host.includes('fb.watch') || host === 'fb.com') {
-      return { key: 'facebook', label: 'Facebook', directSupported: false, needsBackend: true };
+      return { key: 'facebook', label: 'Facebook' };
     }
     if (host === 'x.com' || host === 'twitter.com' || host === 'mobile.twitter.com') {
-      return { key: 'x', label: 'X (Twitter)', directSupported: false, needsBackend: true };
+      return { key: 'x', label: 'X (Twitter)' };
     }
-    if (host.includes('vimeo.com')) {
-      return { key: 'vimeo', label: 'Vimeo', directSupported: false, needsBackend: true };
-    }
-    if (host.includes('reddit.com') || host.includes('redd.it')) {
-      return { key: 'reddit', label: 'Reddit', directSupported: false, needsBackend: true };
-    }
-    if (host.includes('twitch.tv')) {
-      return { key: 'twitch', label: 'Twitch', directSupported: false, needsBackend: true };
-    }
+    if (host.includes('vimeo.com')) return { key: 'vimeo', label: 'Vimeo' };
+    if (host.includes('reddit.com') || host.includes('redd.it')) return { key: 'reddit', label: 'Reddit' };
+    if (host.includes('twitch.tv')) return { key: 'twitch', label: 'Twitch' };
+    if (/\.(mp4|mov|webm|m4v)(\?.*)?$/i.test(path)) return { key: 'direct_video', label: 'Video directo' };
 
-    return { key: 'web', label: host, directSupported: false, needsBackend: true };
-  }
-
-  // -------------------------------------------------------------------------
-  // Prompt Builder (client direct mode mirrors backend prompt quality)
-  // -------------------------------------------------------------------------
-  function buildPrompt(mode, question) {
-    const customBlock =
-      question && question.trim()
-        ? `\n\nPREGUNTA ESPECÍFICA DEL USUARIO (respóndela con prioridad):\n${question.trim()}`
-        : '';
-
-    const base =
-      'Eres Video Lens, un analista audiovisual experto dentro de la suite AP.P.S. ' +
-      'Tienes acceso real a las imágenes (video) y a la pista de audio (voz, música, sonidos). ' +
-      'Responde siempre en español claro, directo y profesional, sin saludos ni relleno. ' +
-      'No inventes detalles que no aparezcan en el video o el audio.';
-
-    if (mode === 'detailed') {
-      return (
-        `${base}\n\n` +
-        'Entrega un análisis completo usando exactamente estas secciones en Markdown:\n' +
-        '## De qué trata\nResumen claro en 2 a 4 líneas con la idea central.\n\n' +
-        '## Lo que se ve (Visual)\nEscenas principales, personas/objetos, entorno, texto en pantalla y lenguaje visual.\n\n' +
-        '## Lo que se escucha (Audio)\nQué se dice, tono de voz, idioma original, música o sonidos relevantes.\n\n' +
-        '## Cronología clave\nLista cronológica con marcas de tiempo en formato `[MM:SS]` explicando los momentos clave.\n\n' +
-        '## Conclusión y contexto\nMensaje final, intención del creador y puntos accionables si aplican.' +
-        customBlock
-      );
-    }
-
-    if (mode === 'transcript') {
-      return (
-        `${base}\n\n` +
-        'Entrega una transcripción estructurada usando estas secciones en Markdown:\n' +
-        '## Resumen rápido\nEn 2 líneas, de qué trata el video.\n\n' +
-        '## Texto visible en pantalla\nTítulos, subtítulos, cifras, marcas o textos importantes que aparezcan visualmente.\n\n' +
-        '## Transcripción con tiempos\nTranscripción fiel de lo hablado con marcas `[MM:SS]` (si está en otro idioma, incluye traducción natural al español).\n\n' +
-        '## Puntos clave mencionados\nLista breve de ideas, datos, nombres o recomendaciones citadas.' +
-        customBlock
-      );
-    }
-
-    return (
-      `${base}\n\n` +
-      'Analiza lo que se ve y lo que se escucha y entrega un reporte claro y escaneable con estas secciones en Markdown:\n' +
-      '## De qué trata\nExplicación directa en 2 a 3 frases sobre el tema principal del video.\n\n' +
-      '## Puntos clave\nEntre 3 y 6 viñetas concretas combinando lo que se muestra y lo que se dice (incluye `[MM:SS]` cuando ayude).\n\n' +
-      '## Visual y Audio\n- **Visual:** qué aparece en escena y textos relevantes en pantalla.\n- **Audio:** quién habla, tono, mensaje principal o música de fondo.\n\n' +
-      '## En una frase\nLa conclusión o aprendizaje esencial.' +
-      customBlock
-    );
+    return { key: 'web', label: host };
   }
 
   function modeLabel(mode) {
@@ -341,6 +251,13 @@
     return mb < 1 ? `${Math.round(bytes / 1024)} KB` : `${mb.toFixed(1)} MB`;
   }
 
+  function timestampToSeconds(ts) {
+    const parts = ts.split(':').map((n) => parseInt(n, 10) || 0);
+    if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+    if (parts.length === 2) return parts[0] * 60 + parts[1];
+    return 0;
+  }
+
   // -------------------------------------------------------------------------
   // Safe Markdown Renderer with Timestamp Chips
   // -------------------------------------------------------------------------
@@ -357,13 +274,9 @@
 
     const formatInline = (text) => {
       let s = esc(text);
-      // Inline code
       s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
-      // Bold
       s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-      // Italic
       s = s.replace(/(^|[^*])\*([^*]+)\*(?!\*)/g, '$1<em>$2</em>');
-      // Timestamps like [01:25] or [1:02:15]
       s = s.replace(/\[(\d{1,2}:\d{2}(?::\d{2})?)\]/g, (_, ts) => {
         if (youtubeId) {
           const secs = timestampToSeconds(ts);
@@ -406,87 +319,32 @@
     return html;
   }
 
-  function timestampToSeconds(ts) {
-    const parts = ts.split(':').map((n) => parseInt(n, 10) || 0);
-    if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
-    if (parts.length === 2) return parts[0] * 60 + parts[1];
-    return 0;
-  }
-
   // -------------------------------------------------------------------------
-  // UI Status & Sync
+  // UI State Helpers
   // -------------------------------------------------------------------------
-  function updateConnectionUI() {
-    const hasKey = Boolean(state.settings.geminiKey);
-    const hasServer = Boolean(state.settings.backendUrl);
-    const serverReady = Boolean(state.serverHealth && state.serverHealth.ok);
-    const serverHasKey = Boolean(state.serverHealth && state.serverHealth.server_key_configured);
-
-    el.statusDot.classList.remove('warn', 'muted');
-
-    if (hasServer && serverReady && (hasKey || serverHasKey)) {
-      el.statusLabel.textContent = 'Motor total';
-      el.setupBanner.classList.add('hidden');
-    } else if (hasServer && (hasKey || serverHasKey)) {
-      el.statusLabel.textContent = 'Motor activo';
-      el.setupBanner.classList.add('hidden');
-    } else if (hasKey) {
-      el.statusDot.classList.add('warn');
-      el.statusLabel.textContent = 'YouTube + Archivo';
-      el.setupBanner.classList.add('hidden');
-    } else {
-      el.statusDot.classList.add('muted');
-      el.statusLabel.textContent = 'Configurar';
-      el.setupBanner.classList.remove('hidden');
-    }
-
-    el.fileLimitHint.textContent = hasServer
-      ? `Hasta ${MAX_SERVER_FILE_MB} MB con tu motor conectado (MP4, MOV, WEBM)`
-      : `Hasta ${MAX_DIRECT_FILE_MB} MB directo en navegador (o ${MAX_SERVER_FILE_MB} MB con motor conectado)`;
-
-    updateUrlPreviewState();
-  }
-
   function updateUrlPreviewState() {
     const val = el.videoUrlInput.value.trim();
     el.clearUrlBtn.classList.toggle('hidden', !val);
 
     if (!val) {
-      el.platformRow.classList.add('hidden');
-      el.serverRequiredCallout.classList.add('hidden');
+      el.platformPill.classList.add('hidden');
+      el.platformHint.textContent = 'YouTube · Reels · TikTok · Facebook · X · Vimeo';
       return;
     }
 
     const info = detectPlatform(val);
-    el.platformRow.classList.remove('hidden');
-    el.platformPill.classList.remove('ok', 'warn');
-
-    const hasServer = Boolean(state.settings.backendUrl);
+    el.platformPill.classList.remove('hidden', 'ok', 'warn');
 
     if (!info || info.key === 'invalid') {
       el.platformPill.textContent = info ? info.label : 'Enlace inválido';
       el.platformPill.classList.add('warn');
       el.platformHint.textContent = '';
-      el.serverRequiredCallout.classList.add('hidden');
       return;
     }
 
-    if (info.directSupported) {
-      el.platformPill.textContent = info.label;
-      el.platformPill.classList.add('ok');
-      el.platformHint.textContent = hasServer ? 'Vía motor o directo' : 'Listo directo con Gemini';
-      el.serverRequiredCallout.classList.add('hidden');
-    } else if (hasServer) {
-      el.platformPill.textContent = info.label;
-      el.platformPill.classList.add('ok');
-      el.platformHint.textContent = 'Extracción vía motor conectado';
-      el.serverRequiredCallout.classList.add('hidden');
-    } else {
-      el.platformPill.textContent = info.label;
-      el.platformPill.classList.add('warn');
-      el.platformHint.textContent = 'Requiere motor o subir archivo';
-      el.serverRequiredCallout.classList.remove('hidden');
-    }
+    el.platformPill.textContent = info.label;
+    el.platformPill.classList.add('ok');
+    el.platformHint.textContent = 'Listo para analizar visión y audio';
   }
 
   function switchTab(tab) {
@@ -522,17 +380,12 @@
   }
 
   // -------------------------------------------------------------------------
-  // File Selection Handling
+  // File Handling
   // -------------------------------------------------------------------------
   function handleFileSelected(file) {
     if (!file) return;
-    const hasServer = Boolean(state.settings.backendUrl);
-    const maxMb = hasServer ? MAX_SERVER_FILE_MB : MAX_DIRECT_FILE_MB;
-    if (file.size > maxMb * 1024 * 1024) {
-      showError(
-        `El archivo pesa ${formatBytes(file.size)} y supera el límite actual de ${maxMb} MB. ` +
-        (hasServer ? 'Recorta el video o comprímelo.' : 'Conecta el motor Video Lens Server para analizar archivos de hasta 150 MB.')
-      );
+    if (file.size > MAX_FILE_MB * 1024 * 1024) {
+      showError(`El archivo pesa ${formatBytes(file.size)} y supera el límite de ${MAX_FILE_MB} MB.`);
       return;
     }
 
@@ -558,73 +411,8 @@
     el.dropzone.classList.remove('hidden');
   }
 
-  function fileToBase64(file) {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const res = String(reader.result || '');
-        const idx = res.indexOf(',');
-        resolve(idx >= 0 ? res.slice(idx + 1) : res);
-      };
-      reader.onerror = () => reject(new Error('No se pudo leer el archivo de video.'));
-      reader.readAsDataURL(file);
-    });
-  }
-
   // -------------------------------------------------------------------------
-  // Gemini Direct API Calls (Browser-only for YouTube / MP4 / File <= 18MB)
-  // -------------------------------------------------------------------------
-  async function callGeminiDirect(contents, signal) {
-    const key = state.settings.geminiKey;
-    if (!key) {
-      throw new Error('Configura tu API Key de Gemini en Ajustes para analizar videos.');
-    }
-    const model = state.settings.model || 'gemini-2.5-flash';
-    const resp = await fetch(`${GEMINI_BASE}/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': key,
-      },
-      body: JSON.stringify({
-        contents,
-        generationConfig: { temperature: 0.35 },
-      }),
-      signal,
-    });
-
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      const msg = data?.error?.message || `Error de Gemini API (HTTP ${resp.status}).`;
-      throw new Error(msg);
-    }
-
-    const parts = data?.candidates?.[0]?.content?.parts || [];
-    const text = parts.map((p) => p.text || '').join('\n').trim();
-    if (!text) {
-      const reason = data?.promptFeedback?.blockReason;
-      throw new Error(reason ? `Análisis bloqueado por política (${reason}).` : 'Gemini no devolvió contenido.');
-    }
-    return text;
-  }
-
-  async function fetchYoutubeOEmbed(canonicalUrl) {
-    try {
-      const r = await fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalUrl)}&format=json`);
-      if (!r.ok) return {};
-      const data = await r.json();
-      return {
-        title: data.title || '',
-        author: data.author_name || '',
-        thumbnail: data.thumbnail_url || '',
-      };
-    } catch (_) {
-      return {};
-    }
-  }
-
-  // -------------------------------------------------------------------------
-  // Main Analyze Flow
+  // Main Analysis Flow
   // -------------------------------------------------------------------------
   async function runAnalysis() {
     hideError();
@@ -632,30 +420,20 @@
 
     const mode = state.mode;
     const question = el.customQuestionInput.value.trim();
-    const model = state.settings.model || 'gemini-2.5-flash';
-    const backendUrl = state.settings.backendUrl;
-    const apiKey = state.settings.geminiKey;
-
-    if (!apiKey && !backendUrl) {
-      openSettings();
-      toast('Primero conecta tu API Key de Gemini o tu motor');
-      return;
-    }
-
     const controller = new AbortController();
     state.abortController = controller;
 
     try {
       if (state.sourceTab === 'file') {
-        await analyzeFileFlow({ mode, question, model, backendUrl, apiKey, signal: controller.signal });
+        await analyzeFileFlow({ mode, question, signal: controller.signal });
       } else {
-        await analyzeLinkFlow({ mode, question, model, backendUrl, apiKey, signal: controller.signal });
+        await analyzeLinkFlow({ mode, question, signal: controller.signal });
       }
     } catch (err) {
       if (err && err.name === 'AbortError') {
         toast('Análisis cancelado');
       } else {
-        showError(err?.message || 'Ocurrió un error inesperado al analizar el video.');
+        showError(err?.message || 'No se pudo analizar el video. Intenta de nuevo en unos segundos.');
       }
     } finally {
       state.abortController = null;
@@ -663,7 +441,7 @@
     }
   }
 
-  async function analyzeLinkFlow({ mode, question, model, backendUrl, apiKey, signal }) {
+  async function analyzeLinkFlow({ mode, question, signal }) {
     const rawUrl = el.videoUrlInput.value.trim();
     if (!rawUrl) {
       throw new Error('Pega el enlace de un video antes de analizar.');
@@ -674,264 +452,100 @@
       throw new Error('Ese enlace no parece válido. Asegúrate de incluir https://...');
     }
 
-    // If non-YouTube social platform and no backend configured
-    if (info.needsBackend && !backendUrl) {
-      el.serverRequiredCallout.classList.remove('hidden');
-      throw new Error(
-        `${info.label} requiere el motor Video Lens Server para descargar el video y el audio. Conéctalo en Ajustes (gratis en 2 min) o sube el clip en la pestaña Archivo.`
-      );
-    }
+    setLoading(
+      true,
+      `Viendo y escuchando ${info.label}...`,
+      'Extrayendo el video y analizando imagen y audio. Si es la primera consulta en varios minutos, puede tardar ~25 segundos.'
+    );
 
-    // Route 1: Use Backend Server when configured (handles Reels, TikTok, FB, X, Reddit, Vimeo, AND YouTube with metadata + fallback!)
-    // Exception: if YouTube and backend failed health check previously while user has direct API key, still prefer backend if configured unless unreachable.
-    if (backendUrl && (info.needsBackend || !apiKey || (state.serverHealth && state.serverHealth.ok))) {
-      setLoading(
-        true,
-        `Extrayendo video y audio de ${info.label}...`,
-        'El motor está obteniendo el clip y enviando fotogramas + pista de audio a Gemini. En Render gratuito el primer arranque puede tardar ~25 segundos.'
-      );
-
-      const headers = { 'Content-Type': 'application/json' };
-      if (apiKey) headers['X-Gemini-Key'] = apiKey;
-
-      let resp;
-      try {
-        resp = await fetch(`${backendUrl}/api/analyze`, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({ url: rawUrl, mode, question: question || null, model }),
-          signal,
-        });
-      } catch (netErr) {
-        if (netErr.name === 'AbortError') throw netErr;
-        // Graceful fallback to direct YouTube if user has local Gemini Key
-        if (info.key === 'youtube' && apiKey) {
-          toast('Motor sin respuesta — usando modo directo de YouTube');
-          return await analyzeYoutubeDirect({ info, mode, question, model, signal });
-        }
-        throw new Error(
-          'No se pudo conectar con tu motor Video Lens Server. Verifica la URL en Ajustes o espera unos segundos si el servidor gratuito estaba despertando.'
+    const resp = await fetchWithColdStartRetry(
+      `${API_BASE}/api/analyze`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: rawUrl,
+          mode,
+          question: question || null,
+          model: DEFAULT_MODEL,
+        }),
+        signal,
+      },
+      () => {
+        setLoading(
+          true,
+          'Activando el motor de análisis...',
+          'El servicio estaba en reposo y ya está arrancando. Reintentando automáticamente...'
         );
       }
+    );
 
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok || !data.ok) {
-        throw new Error(data?.detail || `Error del servidor (HTTP ${resp.status}).`);
-      }
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data.ok) {
+      throw new Error(data?.detail || `No se pudo procesar el enlace (HTTP ${resp.status}).`);
+    }
 
-      const report = {
+    presentReport(
+      {
         id: Date.now(),
         title: data.metadata?.title || `${data.platform} — Video analizado`,
         author: data.metadata?.author || '',
         duration: data.metadata?.duration || null,
-        thumbnail: data.metadata?.thumbnail || (info.youtubeId ? `https://i.ytimg.com/vi/${info.youtubeId}/hqdefault.jpg` : ''),
+        thumbnail:
+          data.metadata?.thumbnail ||
+          (info.youtubeId ? `https://i.ytimg.com/vi/${info.youtubeId}/hqdefault.jpg` : ''),
         platform: data.platform || info.label,
         sourceUrl: data.source_url || rawUrl,
         youtubeId: info.youtubeId || null,
         mode,
-        model: data.model || model,
+        model: data.model || DEFAULT_MODEL,
         analysis: data.analysis,
         session: data.session || null,
-        inlineFile: null,
-        viaBackend: true,
         createdAt: new Date().toISOString(),
         historyTurns: [],
-      };
-
-      presentReport(report, true);
-      return;
-    }
-
-    // Route 2: Direct YouTube in browser
-    if (info.key === 'youtube') {
-      await analyzeYoutubeDirect({ info, mode, question, model, signal });
-      return;
-    }
-
-    // Route 3: Direct MP4/MOV/WEBM public URL in browser
-    if (info.key === 'direct_video') {
-      setLoading(
-        true,
-        'Analizando video directo con Gemini...',
-        'Procesando imagen y audio desde el enlace directo.'
-      );
-      const ext = rawUrl.split('?')[0].split('.').pop().toLowerCase();
-      const mimeMap = { mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', m4v: 'video/mp4' };
-      const mimeType = mimeMap[ext] || 'video/mp4';
-
-      const prompt = buildPrompt(mode, question);
-      const analysis = await callGeminiDirect(
-        [
-          {
-            role: 'user',
-            parts: [
-              { file_data: { mime_type: mimeType, file_uri: rawUrl } },
-              { text: prompt },
-            ],
-          },
-        ],
-        signal
-      );
-
-      presentReport(
-        {
-          id: Date.now(),
-          title: decodeURIComponent(rawUrl.split('?')[0].split('/').pop() || 'Video directo'),
-          author: '',
-          duration: null,
-          thumbnail: '',
-          platform: 'Video directo',
-          sourceUrl: rawUrl,
-          youtubeId: null,
-          mode,
-          model,
-          analysis,
-          session: { kind: 'gemini_file', file_uri: rawUrl, mime_type: mimeType },
-          inlineFile: null,
-          viaBackend: false,
-          createdAt: new Date().toISOString(),
-          historyTurns: [],
-        },
-        true
-      );
-    }
-  }
-
-  async function analyzeYoutubeDirect({ info, mode, question, model, signal }) {
-    setLoading(
-      true,
-      `Viendo y escuchando ${info.label}...`,
-      'Gemini está analizando los fotogramas y el audio del video de YouTube.'
+      },
+      true
     );
-
-    const [meta, analysis] = await Promise.all([
-      fetchYoutubeOEmbed(info.canonicalUrl),
-      callGeminiDirect(
-        [
-          {
-            role: 'user',
-            parts: [
-              { file_data: { file_uri: info.canonicalUrl } },
-              { text: buildPrompt(mode, question) },
-            ],
-          },
-        ],
-        signal
-      ),
-    ]);
-
-    const report = {
-      id: Date.now(),
-      title: meta.title || 'Video de YouTube',
-      author: meta.author || '',
-      duration: null,
-      thumbnail: meta.thumbnail || `https://i.ytimg.com/vi/${info.youtubeId}/hqdefault.jpg`,
-      platform: info.label,
-      sourceUrl: info.canonicalUrl,
-      youtubeId: info.youtubeId,
-      mode,
-      model,
-      analysis,
-      session: { kind: 'youtube', file_uri: info.canonicalUrl, mime_type: 'video/*' },
-      inlineFile: null,
-      viaBackend: false,
-      createdAt: new Date().toISOString(),
-      historyTurns: [],
-    };
-
-    presentReport(report, true);
   }
 
-  async function analyzeFileFlow({ mode, question, model, backendUrl, apiKey, signal }) {
+  async function analyzeFileFlow({ mode, question, signal }) {
     const file = state.selectedFile;
     if (!file) {
       throw new Error('Selecciona un video desde Fotos o Archivos antes de analizar.');
     }
 
-    // Prefer backend for large files (> 12 MB) or when user doesn't have local key
-    if (backendUrl && (file.size > 12 * 1024 * 1024 || !apiKey)) {
-      setLoading(
-        true,
-        'Subiendo video al motor...',
-        'Enviando el archivo a Gemini Files API para analizar imagen y audio.'
-      );
-      const fd = new FormData();
-      fd.append('file', file);
-      fd.append('mode', mode);
-      if (question) fd.append('question', question);
-      fd.append('model', model);
+    setLoading(
+      true,
+      'Subiendo y analizando video...',
+      'Enviando imagen y audio para análisis multimodal.'
+    );
 
-      const headers = {};
-      if (apiKey) headers['X-Gemini-Key'] = apiKey;
+    const fd = new FormData();
+    fd.append('file', file);
+    fd.append('mode', mode);
+    if (question) fd.append('question', question);
+    fd.append('model', DEFAULT_MODEL);
 
-      const resp = await fetch(`${backendUrl}/api/upload-analyze`, {
+    const resp = await fetchWithColdStartRetry(
+      `${API_BASE}/api/upload-analyze`,
+      {
         method: 'POST',
-        headers,
         body: fd,
         signal,
-      });
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok || !data.ok) {
-        throw new Error(data?.detail || `Error al procesar archivo (HTTP ${resp.status}).`);
+      },
+      () => {
+        setLoading(
+          true,
+          'Activando el motor de análisis...',
+          'El servicio estaba en reposo y ya está arrancando. Reintentando automáticamente...'
+        );
       }
+    );
 
-      presentReport(
-        {
-          id: Date.now(),
-          title: file.name,
-          author: formatBytes(file.size),
-          duration: null,
-          thumbnail: '',
-          platform: 'Archivo local',
-          sourceUrl: null,
-          youtubeId: null,
-          mode,
-          model: data.model || model,
-          analysis: data.analysis,
-          session: data.session || null,
-          inlineFile: null,
-          viaBackend: true,
-          createdAt: new Date().toISOString(),
-          historyTurns: [],
-        },
-        true
-      );
-      return;
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data.ok) {
+      throw new Error(data?.detail || `No se pudo procesar el archivo (HTTP ${resp.status}).`);
     }
-
-    // Direct browser inline upload (<= 18 MB)
-    if (file.size > MAX_DIRECT_FILE_MB * 1024 * 1024) {
-      throw new Error(`El archivo supera ${MAX_DIRECT_FILE_MB} MB. Conecta tu motor en Ajustes para subir videos de hasta ${MAX_SERVER_FILE_MB} MB.`);
-    }
-
-    setLoading(
-      true,
-      'Codificando video y audio...',
-      'Preparando el clip local para envío multimodal a Gemini.'
-    );
-    const b64 = await fileToBase64(file);
-    const mimeType = file.type && (file.type.startsWith('video/') || file.type.startsWith('audio/'))
-      ? file.type
-      : 'video/mp4';
-
-    setLoading(
-      true,
-      'Analizando fotogramas y pista de audio...',
-      'Gemini está viendo y escuchando tu video.'
-    );
-
-    const analysis = await callGeminiDirect(
-      [
-        {
-          role: 'user',
-          parts: [
-            { inline_data: { mime_type: mimeType, data: b64 } },
-            { text: buildPrompt(mode, question) },
-          ],
-        },
-      ],
-      signal
-    );
 
     presentReport(
       {
@@ -944,11 +558,9 @@
         sourceUrl: null,
         youtubeId: null,
         mode,
-        model,
-        analysis,
-        session: null,
-        inlineFile: { mime_type: mimeType, data: b64 },
-        viaBackend: false,
+        model: data.model || DEFAULT_MODEL,
+        analysis: data.analysis,
+        session: data.session || null,
         createdAt: new Date().toISOString(),
         historyTurns: [],
       },
@@ -972,7 +584,6 @@
 
     el.resultPlatform.textContent = report.platform || 'Video';
     el.resultModeBadge.textContent = modeLabel(report.mode);
-    el.resultModelBadge.textContent = (report.model || 'gemini-2.5-flash').replace('gemini-', '');
     el.resultTitle.textContent = report.title || 'Video analizado';
 
     const subBits = [];
@@ -986,8 +597,7 @@
     el.reportBody.innerHTML = renderMarkdown(report.analysis, report.youtubeId);
     el.resultCard.classList.remove('hidden');
 
-    // Follow-up chat available when we have a live session or inline file
-    const canFollowUp = Boolean(report.session || report.inlineFile);
+    const canFollowUp = Boolean(report.session);
     el.followupBox.classList.toggle('hidden', !canFollowUp);
     el.followupLog.innerHTML = '';
     el.followupInput.value = '';
@@ -1005,7 +615,7 @@
         mode: report.mode,
         model: report.model,
         analysis: report.analysis,
-        session: report.youtubeId ? report.session : null, // YouTube URLs stay valid indefinitely
+        session: report.youtubeId ? report.session : null,
         createdAt: report.createdAt,
       };
       const filtered = state.history.filter((h) => h.id !== compactItem.id);
@@ -1019,7 +629,7 @@
     e.preventDefault();
     const q = el.followupInput.value.trim();
     const report = state.currentReport;
-    if (!q || !report) return;
+    if (!q || !report || !report.session) return;
 
     el.followupInput.value = '';
     el.followupSendBtn.disabled = true;
@@ -1028,63 +638,24 @@
     const pendingEl = appendChatBubble('model', 'Analizando respuesta...');
 
     try {
-      let answer = '';
       const historyTurns = report.historyTurns || [];
-
-      if (report.viaBackend && state.settings.backendUrl && report.session) {
-        const headers = { 'Content-Type': 'application/json' };
-        if (state.settings.geminiKey) headers['X-Gemini-Key'] = state.settings.geminiKey;
-
-        const resp = await fetch(`${state.settings.backendUrl}/api/chat`, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            session: report.session,
-            question: q,
-            history: historyTurns,
-            model: report.model || state.settings.model,
-          }),
-        });
-        const data = await resp.json().catch(() => ({}));
-        if (!resp.ok || !data.ok) {
-          throw new Error(data?.detail || 'No se pudo responder la pregunta.');
-        }
-        answer = data.answer;
-      } else {
-        // Direct Gemini follow-up using YouTube URI or inline file bytes
-        let mediaPart = null;
-        if (report.session && report.session.file_uri) {
-          mediaPart = {
-            file_data:
-              report.session.kind === 'youtube'
-                ? { file_uri: report.session.file_uri }
-                : { file_uri: report.session.file_uri, mime_type: report.session.mime_type || 'video/mp4' },
-          };
-        } else if (report.inlineFile) {
-          mediaPart = { inline_data: report.inlineFile };
-        }
-        if (!mediaPart) throw new Error('Esta sesión histórica no tiene el video activo. Analízalo de nuevo para hacer preguntas.');
-
-        const contents = [
-          {
-            role: 'user',
-            parts: [
-              mediaPart,
-              {
-                text:
-                  'Usa este video (imagen y audio) como referencia para responder en español claro, directo y preciso. Incluye marcas [MM:SS] cuando ayude.',
-              },
-            ],
-          },
-          { role: 'model', parts: [{ text: report.analysis }] },
-          ...historyTurns.slice(-8).map((t) => ({ role: t.role, parts: [{ text: t.text }] })),
-          { role: 'user', parts: [{ text: q }] },
-        ];
-        answer = await callGeminiDirect(contents);
+      const resp = await fetchWithColdStartRetry(`${API_BASE}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          session: report.session,
+          question: q,
+          history: historyTurns,
+          model: report.model || DEFAULT_MODEL,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) {
+        throw new Error(data?.detail || 'No se pudo responder la pregunta.');
       }
 
-      pendingEl.innerHTML = renderMarkdown(answer, report.youtubeId);
-      report.historyTurns = [...historyTurns, { role: 'user', text: q }, { role: 'model', text: answer }];
+      pendingEl.innerHTML = renderMarkdown(data.answer, report.youtubeId);
+      report.historyTurns = [...historyTurns, { role: 'user', text: q }, { role: 'model', text: data.answer }];
     } catch (err) {
       pendingEl.textContent = `Error: ${err?.message || 'No se pudo responder.'}`;
     } finally {
@@ -1112,7 +683,12 @@
     el.historyList.innerHTML = state.history
       .map((item) => {
         const dt = item.createdAt
-          ? new Date(item.createdAt).toLocaleDateString('es-MX', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+          ? new Date(item.createdAt).toLocaleDateString('es-MX', {
+              day: '2-digit',
+              month: 'short',
+              hour: '2-digit',
+              minute: '2-digit',
+            })
           : '';
         return `
           <button class="history-item" type="button" data-hid="${esc(item.id)}">
@@ -1125,69 +701,6 @@
         `;
       })
       .join('');
-  }
-
-  // -------------------------------------------------------------------------
-  // Settings Modal & Server Health Check
-  // -------------------------------------------------------------------------
-  function openSettings() {
-    el.geminiKeyInput.value = state.settings.geminiKey;
-    el.geminiKeyInput.type = 'password';
-    el.toggleKeyVisBtn.textContent = 'Ver';
-    el.backendUrlInput.value = state.settings.backendUrl;
-    el.modelSelect.value = state.settings.model || 'gemini-2.5-flash';
-    el.serverDiag.classList.add('hidden');
-    el.settingsBackdrop.classList.add('open');
-    haptic(10);
-  }
-
-  function closeSettings() {
-    el.settingsBackdrop.classList.remove('open');
-  }
-
-  async function probeServerHealth(url, showDiag) {
-    const clean = normalizeBackendUrl(url);
-    if (!clean) {
-      state.serverHealth = null;
-      if (showDiag) {
-        el.serverDiag.className = 'server-diag err';
-        el.serverDiag.textContent = 'Escribe primero la URL de tu servidor (ej. https://apps-video-lens-api.onrender.com).';
-        el.serverDiag.classList.remove('hidden');
-      }
-      updateConnectionUI();
-      return false;
-    }
-
-    if (showDiag) {
-      el.serverDiag.className = 'server-diag';
-      el.serverDiag.textContent = 'Conectando con /health...';
-      el.serverDiag.classList.remove('hidden');
-    }
-
-    try {
-      const resp = await fetch(`${clean}/health`, { method: 'GET' });
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok || !data.ok) {
-        throw new Error(`HTTP ${resp.status}`);
-      }
-      state.serverHealth = data;
-      if (showDiag) {
-        el.serverDiag.className = 'server-diag ok';
-        el.serverDiag.textContent =
-          `Conectado · yt-dlp ${data.yt_dlp || 'ok'} · ffmpeg ${data.ffmpeg ? 'ok' : 'no'} · ` +
-          `clave en servidor: ${data.server_key_configured ? 'sí' : 'no (usa la clave local)'}`;
-      }
-      updateConnectionUI();
-      return true;
-    } catch (err) {
-      state.serverHealth = null;
-      if (showDiag) {
-        el.serverDiag.className = 'server-diag err';
-        el.serverDiag.textContent = `No respondió (${err.message || 'error de red'}). Si está en Render Free, vuelve a intentar en 20 s mientras despierta.`;
-      }
-      updateConnectionUI();
-      return false;
-    }
   }
 
   // -------------------------------------------------------------------------
@@ -1225,9 +738,6 @@
       toast('Mantén presionado el campo para pegar');
     }
   });
-
-  el.calloutConfigServerBtn.addEventListener('click', openSettings);
-  el.calloutSwitchFileBtn.addEventListener('click', () => switchTab('file'));
 
   el.videoFileInput.addEventListener('change', (e) => {
     const file = e.target.files && e.target.files[0];
@@ -1287,7 +797,7 @@
         });
         return;
       } catch (_) {
-        /* user cancelled */
+        /* cancelled */
       }
     }
     try {
@@ -1313,7 +823,7 @@
     const id = Number(btn.dataset.hid);
     const item = state.history.find((h) => h.id === id);
     if (item) {
-      presentReport({ ...item, historyTurns: [], viaBackend: false, inlineFile: null }, false);
+      presentReport({ ...item, historyTurns: [] }, false);
     }
   });
 
@@ -1322,49 +832,12 @@
     toast('Historial limpiado');
   });
 
-  // Settings Modal Controls
-  el.statusChip.addEventListener('click', openSettings);
-  el.openSettingsBtn.addEventListener('click', openSettings);
-  el.bannerConfigBtn.addEventListener('click', openSettings);
-  el.closeSettingsBtn.addEventListener('click', closeSettings);
-  el.cancelSettingsBtn.addEventListener('click', closeSettings);
-  el.settingsBackdrop.addEventListener('click', (e) => {
-    if (e.target === el.settingsBackdrop) closeSettings();
-  });
-
-  el.toggleKeyVisBtn.addEventListener('click', () => {
-    const hidden = el.geminiKeyInput.type === 'password';
-    el.geminiKeyInput.type = hidden ? 'text' : 'password';
-    el.toggleKeyVisBtn.textContent = hidden ? 'Ocultar' : 'Ver';
-  });
-
-  el.testServerBtn.addEventListener('click', () => {
-    probeServerHealth(el.backendUrlInput.value, true);
-  });
-
-  el.saveSettingsBtn.addEventListener('click', async () => {
-    saveSettingsToStorage({
-      geminiKey: el.geminiKeyInput.value,
-      backendUrl: el.backendUrlInput.value,
-      model: el.modelSelect.value,
-    });
-    closeSettings();
-    updateConnectionUI();
-    toast('Ajustes guardados');
-    if (state.settings.backendUrl) {
-      probeServerHealth(state.settings.backendUrl, false);
-    }
-  });
-
   // -------------------------------------------------------------------------
-  // Init (support ?url=... deep link for iOS Shortcuts!)
+  // Init
   // -------------------------------------------------------------------------
   renderHistory();
-  updateConnectionUI();
-
-  if (state.settings.backendUrl) {
-    probeServerHealth(state.settings.backendUrl, false);
-  }
+  updateUrlPreviewState();
+  warmUpServer();
 
   const params = new URLSearchParams(window.location.search);
   const sharedUrl = params.get('url') || params.get('text');

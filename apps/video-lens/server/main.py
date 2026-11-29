@@ -242,16 +242,25 @@ def build_prompt(mode: str, question: Optional[str]) -> str:
 # ---------------------------------------------------------------------------
 # yt-dlp Execution
 # ---------------------------------------------------------------------------
-def get_ytdlp_version() -> str:
+def _detect_ytdlp_version_fast() -> str:
     try:
-        out = subprocess.check_output(["yt-dlp", "--version"], text=True, timeout=5)
-        return out.strip()
+        from importlib.metadata import version as pkg_version
+
+        return pkg_version("yt-dlp")
     except Exception:
-        return "unknown"
+        return "installed"
+
+
+CACHED_YTDLP_VERSION = _detect_ytdlp_version_fast()
+CACHED_HAS_FFMPEG = shutil.which("ffmpeg") is not None
+
+
+def get_ytdlp_version() -> str:
+    return CACHED_YTDLP_VERSION
 
 
 def has_ffmpeg() -> bool:
-    return shutil.which("ffmpeg") is not None
+    return CACHED_HAS_FFMPEG
 
 
 def write_optional_cookies(temp_dir: Path) -> Optional[Path]:
@@ -529,6 +538,11 @@ async def call_gemini_generate(
 # ---------------------------------------------------------------------------
 # Endpoints
 # ---------------------------------------------------------------------------
+@app.get("/")
+async def root() -> dict[str, Any]:
+    return {"ok": True, "service": "apps-video-lens-api"}
+
+
 @app.get("/health")
 async def health() -> dict[str, Any]:
     return {
