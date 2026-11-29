@@ -1,0 +1,57 @@
+/* ==========================================================================
+   Apps by SR — Shared Design Tokens
+   Committed Obsidian Studio palette · Precision geometry · Motion curves
+   ========================================================================== */
+
+:root {
+  color-scheme: dark;
+
+  /* Core Surfaces */
+  --bg: #090a0c;
+  --bg-elevated: #101216;
+  --card: #121419;
+  --card-hover: #171a21;
+  --surface: #0d0f13;
+  --surface-2: #1c2028;
+
+  /* Typography & Ink */
+  --ink: #f5f4f0;
+  --ink-2: #9fa4ae;
+  --ink-3: #666b76;
+
+  /* Precision Hairlines */
+  --hair: rgba(255, 255, 255, 0.08);
+  --hair-2: rgba(255, 255, 255, 0.16);
+  --veil: rgba(9, 10, 12, 0.78);
+
+  /* Suite Default Accent (sub-apps override with their own identity) */
+  --accent: #f5f4f0;
+  --accent-hover: #ffffff;
+  --accent-soft: rgba(245, 244, 240, 0.11);
+  --accent-ring: rgba(245, 244, 240, 0.25);
+  --accent-ink: #090a0c;
+
+  /* Semantic States */
+  --good: #22c55e;
+  --good-soft: rgba(34, 197, 94, 0.14);
+  --mid: #f59e0b;
+  --mid-soft: rgba(245, 158, 11, 0.14);
+  --bad: #f87171;
+  --bad-soft: rgba(248, 113, 113, 0.13);
+
+  /* Font Stacks */
+  --display: "Space Grotesk", -apple-system, BlinkMacSystemFont, "SF Pro Display", sans-serif;
+  --font: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+
+  /* Radii & Depth */
+  --r-xs: 10px;
+  --r-sm: 14px;
+  --r: 20px;
+  --r-lg: 26px;
+  --r-pill: 999px;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --blur: saturate(180%) blur(22px);
+  --shadow: 0 2px 6px rgba(0, 0, 0, 0.4), 0 22px 48px -24px rgba(0, 0, 0, 0.85);
+  --shadow-lg: 0 28px 72px -20px rgba(0, 0, 0, 0.95);
+}

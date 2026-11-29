@@ -1,62 +1,51 @@
 <!DOCTYPE html>
-<html lang="es" data-app="video-lens">
+<html lang="es">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Video Lens — Apps by SR</title>
-  <meta name="description" content="Video Lens — Pega el enlace de cualquier video (YouTube, Reels, TikTok, Facebook) y analiza lo que se ve y lo que se escucha con IA." />
-  <meta name="theme-color" content="#0b0c0e" />
+  <meta name="description" content="Video Lens — Analiza lo que se ve y lo que se escucha en cualquier video con IA." />
+  <meta name="theme-color" content="#090a0c" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Video Lens" />
-  <link rel="icon" type="image/svg+xml" href="../../assets/icons/icon.svg?v=4" />
-  <link rel="apple-touch-icon" href="../../assets/icons/icon.svg?v=4" />
+  <link rel="icon" type="image/svg+xml" href="../../shared/icons/app-icon.svg" />
+  <link rel="apple-touch-icon" href="../../shared/icons/app-icon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="../../assets/css/apps-core.css?v=4" />
-  <link rel="stylesheet" href="./app.css?v=4" />
-  <script src="../../assets/js/apps-core.js?v=4"></script>
+  <link rel="stylesheet" href="../../shared/tokens.css" />
+  <link rel="stylesheet" href="../../shared/base.css" />
+  <link rel="stylesheet" href="./styles.css" />
+  <script src="../../shared/brand.js" defer></script>
+  <script src="./client.js" defer></script>
 </head>
-<body>
-  <header class="topbar">
-    <div class="topbar-inner">
-      <div class="topbar-left">
-        <a href="../../" class="back-pill" aria-label="Volver a Apps by SR">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
-          <span class="sr-mini" data-sr-logo></span>
-        </a>
-        <span class="vl-topbar-brand">
-          <span class="vl-topbar-dot" aria-hidden="true"></span>
-          <span>Video Lens</span>
-        </span>
-      </div>
+<body class="vl-page">
+  <header class="app-topbar">
+    <div class="app-topbar-inner">
+      <a href="../../" class="back-pill" aria-label="Volver a Apps by SR">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+        <span class="sr-mini" data-sr-logo></span>
+      </a>
 
-      <div class="topbar-actions">
-        <button id="themeToggle" class="icon-btn" type="button" aria-label="Cambiar tema"></button>
-      </div>
+      <span class="vl-topbar-brand">
+        <span class="vl-topbar-dot" aria-hidden="true"></span>
+        <span>Video Lens</span>
+      </span>
     </div>
   </header>
 
   <main class="shell">
-    <section class="vl-hero reveal">
-      <div class="vl-hero-emblem" aria-hidden="true">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-          <circle cx="12" cy="12" r="9"/>
-          <circle cx="12" cy="12" r="4.2"/>
-          <path d="m10.8 10.2 3.2 1.8-3.2 1.8v-3.6Z" fill="currentColor" stroke="none"/>
-          <path d="M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21"/>
-        </svg>
-      </div>
-      <div class="vl-hero-copy">
-        <h1 class="vl-title">Video Lens</h1>
+    <section class="vl-banner reveal" aria-labelledby="vlTitle">
+      <img class="vl-banner-img" src="./artwork.jpg" alt="" aria-hidden="true" />
+      <div class="vl-banner-copy">
+        <h1 id="vlTitle" class="vl-title">Video Lens</h1>
         <p class="vl-lead">Ve cada fotograma. Escucha cada palabra.</p>
       </div>
     </section>
 
-    <!-- Studio Analyzer Card -->
     <section class="card studio-card reveal reveal-delay-1" aria-label="Analizador de video">
-      <div id="segControl" class="seg-control" data-active="link" role="tablist" aria-label="Tipo de fuente">
+      <div id="segControl" class="seg-control" data-active="link" role="tablist" aria-label="Fuente del video">
         <span class="seg-thumb" aria-hidden="true"></span>
         <button id="tabLink" class="seg-btn active" type="button" role="tab" aria-selected="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
@@ -68,11 +57,9 @@
         </button>
       </div>
 
-      <!-- Link Input Panel -->
+      <!-- Link Input -->
       <div id="panelLink" class="field-group">
-        <label class="field-label" for="videoUrlInput">
-          <span>Enlace del video</span>
-        </label>
+        <label class="field-label" for="videoUrlInput">Enlace del video</label>
         <div class="url-box">
           <input
             id="videoUrlInput"
@@ -90,17 +77,14 @@
           <button id="pasteUrlBtn" class="url-action-btn" type="button">Pegar</button>
         </div>
 
-        <div id="platformRow" class="platform-row">
-          <span id="platformPill" class="platform-pill hidden"></span>
-          <span id="platformHint" class="platform-hint">YouTube · Reels · TikTok · Facebook · X · Vimeo</span>
+        <div id="platformRow" class="platform-row hidden">
+          <span id="platformPill" class="platform-pill"></span>
         </div>
       </div>
 
-      <!-- File Upload Panel -->
+      <!-- File Upload -->
       <div id="panelFile" class="field-group hidden">
-        <span class="field-label">
-          <span>Clip guardado en tu dispositivo</span>
-        </span>
+        <span class="field-label">Clip guardado</span>
 
         <div id="dropzone" class="dropzone">
           <input id="videoFileInput" type="file" accept="video/*,audio/*" />
@@ -121,11 +105,9 @@
         </div>
       </div>
 
-      <!-- Mode Selector Cards -->
+      <!-- Mode Cards -->
       <div class="field-group">
-        <span class="field-label">
-          <span>Nivel de análisis</span>
-        </span>
+        <span class="field-label">Nivel de análisis</span>
         <div class="mode-grid" role="radiogroup" aria-label="Nivel de análisis">
           <button class="mode-card active" type="button" data-mode="summary" aria-checked="true">
             <span class="mode-card-title">Resumen</span>
@@ -142,22 +124,15 @@
         </div>
       </div>
 
-      <!-- Optional Custom Focus -->
+      <!-- Optional Focus -->
       <div class="field-group">
-        <label class="field-label" for="customQuestionInput">
-          <span>Pregunta o enfoque opcional</span>
-        </label>
+        <label class="field-label" for="customQuestionInput">Pregunta opcional</label>
         <input
           id="customQuestionInput"
           class="question-input"
           type="text"
-          placeholder="Ej. ¿Qué recomienda? ¿Cuál es la conclusión?"
+          placeholder="Ej. ¿Qué recomienda? ¿Cuál es la idea principal?"
         />
-        <div class="prompt-chips" id="quickPromptChips">
-          <button class="prompt-chip" type="button" data-prompt="¿Qué producto, herramienta o lugar menciona?">¿Qué recomienda?</button>
-          <button class="prompt-chip" type="button" data-prompt="Resume los pasos o consejos en una lista numerada.">Paso a paso</button>
-          <button class="prompt-chip" type="button" data-prompt="¿Qué dice el texto que aparece en pantalla?">Texto en pantalla</button>
-        </div>
       </div>
 
       <button id="analyzeBtn" class="btn btn-accent analyze-btn" type="button">
@@ -166,7 +141,7 @@
       </button>
     </section>
 
-    <!-- 3-Step Optical Progress Card -->
+    <!-- 3-Step Optical Progress -->
     <section id="progressCard" class="card progress-card hidden" aria-live="polite">
       <div class="progress-head">
         <div class="scan-ident">
@@ -191,7 +166,7 @@
         </div>
       </div>
 
-      <p id="progressSub" class="progress-sub">La IA está revisando los fotogramas y escuchando el audio.</p>
+      <p id="progressSub" class="progress-sub">Inspeccionando fotogramas y pista de audio.</p>
     </section>
 
     <!-- Error Card -->
@@ -224,15 +199,10 @@
         <button id="newAnalysisBtn" class="btn btn-ghost btn-sm" type="button">Nuevo análisis</button>
       </div>
 
-      <!-- Interactive Follow-up Q&A -->
+      <!-- Follow-up Q&A -->
       <div id="followupBox" class="followup-box hidden">
         <span class="eyebrow">Preguntar sobre este video</span>
         <div id="followupLog" class="followup-log"></div>
-        <div class="prompt-chips" id="followupChips">
-          <button class="prompt-chip" type="button" data-q="Resúmelo en 3 puntos clave muy cortos.">3 puntos clave</button>
-          <button class="prompt-chip" type="button" data-q="¿Qué textos o datos exactos aparecieron en pantalla?">Datos en pantalla</button>
-          <button class="prompt-chip" type="button" data-q="¿Cuál es la conclusión o intención del creador?">Conclusión</button>
-        </div>
         <form id="followupForm" class="followup-form">
           <input
             id="followupInput"
@@ -240,12 +210,12 @@
             placeholder="Pregunta algo específico que vio u oyó la IA..."
             autocomplete="off"
           />
-          <button id="followupSendBtn" class="btn btn-accent btn-sm" type="submit" style="height:44px;padding:0 16px;">Enviar</button>
+          <button id="followupSendBtn" class="btn btn-accent btn-sm followup-send-btn" type="submit">Enviar</button>
         </form>
       </div>
     </article>
 
-    <!-- Recent History -->
+    <!-- History -->
     <section id="historySection" class="history-section hidden" aria-label="Análisis recientes">
       <div class="history-head">
         <span class="eyebrow">Recientes</span>
@@ -254,7 +224,5 @@
       <div id="historyList" class="history-list"></div>
     </section>
   </main>
-
-  <script src="./app.js?v=4"></script>
 </body>
 </html>

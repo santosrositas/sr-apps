@@ -1,0 +1,226 @@
+/* ==========================================================================
+   Apps by SR — Home Showcase
+   Zero empty topbar · Sculptural Apps [by SR] hero · Full-bleed artwork cards
+   ========================================================================== */
+
+body.home-page {
+  background-image:
+    radial-gradient(75% 42% at 50% -5%, rgba(255, 255, 255, 0.055) 0%, transparent 70%),
+    radial-gradient(45% 32% at 85% 24%, rgba(255, 77, 46, 0.05) 0%, transparent 72%);
+  background-repeat: no-repeat;
+}
+
+.home-shell {
+  max-width: 780px;
+  margin: 0 auto;
+  padding: calc(36px + env(safe-area-inset-top)) 20px calc(56px + env(safe-area-inset-bottom));
+}
+
+/* Sculptural Brand Hero */
+.sr-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-bottom: 34px;
+}
+
+.sr-hero-lockup {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+}
+
+.sr-hero-title {
+  margin: 0;
+  font-family: var(--display);
+  font-size: clamp(50px, 13.5vw, 76px);
+  font-weight: 700;
+  letter-spacing: -0.048em;
+  line-height: 0.94;
+  color: var(--ink);
+}
+
+.sr-by-badge {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 17px 9px 15px;
+  border-radius: var(--r-pill);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.07) 0%, rgba(255, 255, 255, 0.025) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--shadow);
+  overflow: hidden;
+  transition: transform 0.32s var(--ease), border-color 0.3s var(--ease);
+}
+
+.sr-by-badge::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(120px circle at var(--mx, 50%) var(--my, 50%), rgba(255, 255, 255, 0.16), transparent 72%);
+  opacity: 0;
+  transition: opacity 0.3s var(--ease);
+  pointer-events: none;
+}
+
+.sr-by-badge:hover {
+  border-color: rgba(255, 255, 255, 0.24);
+  transform: translateY(-1px);
+}
+
+.sr-by-badge:hover::after {
+  opacity: 1;
+}
+
+.sr-by-word {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--ink-3);
+}
+
+.sr-by-mark {
+  display: inline-flex;
+  align-items: center;
+  color: var(--ink);
+}
+
+.sr-by-mark svg {
+  height: 24px;
+  width: auto;
+  display: block;
+}
+
+.sr-hero-lead {
+  margin: 0;
+  font-size: 15.5px;
+  color: var(--ink-2);
+  max-width: 40ch;
+}
+
+/* Showcase App Grid */
+.showcase-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 20px;
+}
+
+.app-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--r-lg);
+  background: var(--card);
+  border: 1px solid var(--hair);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+  isolation: isolate;
+  transition: transform 0.36s var(--ease), border-color 0.28s var(--ease), box-shadow 0.36s var(--ease);
+}
+
+.app-tile:hover {
+  transform: translateY(-4px);
+  border-color: var(--hair-2);
+  box-shadow: var(--shadow-lg);
+}
+
+.app-tile:active {
+  transform: translateY(0) scale(0.99);
+}
+
+/* Full-Bleed Editorial Artwork Stage */
+.tile-media {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  background: #0c0d10;
+}
+
+.tile-media img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 44%;
+  display: block;
+  transition: transform 0.65s var(--ease), filter 0.45s var(--ease);
+}
+
+.app-tile:hover .tile-media img {
+  transform: scale(1.045);
+}
+
+.tile-media::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(180deg, rgba(9, 10, 12, 0.08) 0%, rgba(18, 20, 25, 0.22) 55%, var(--card) 100%);
+  pointer-events: none;
+}
+
+/* Tile Content Overlay */
+.tile-body {
+  position: relative;
+  z-index: 2;
+  margin-top: -28px;
+  padding: 0 22px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tile-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.tile-name {
+  margin: 0;
+  font-family: var(--display);
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.032em;
+  line-height: 1.1;
+  color: var(--ink);
+}
+
+.tile-arrow {
+  width: 40px;
+  height: 40px;
+  border-radius: var(--r-pill);
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: var(--ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background-color 0.24s var(--ease), color 0.24s var(--ease), border-color 0.24s var(--ease), transform 0.24s var(--ease);
+}
+
+.app-tile:hover .tile-arrow {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--bg);
+  transform: translateX(3px);
+}
+
+.tile-desc {
+  margin: 0;
+  font-size: 14.5px;
+  line-height: 1.55;
+  color: var(--ink-2);
+  max-width: 48ch;
+}
+
+@media (min-width: 640px) {
+  .home-shell { padding: 64px 26px 84px; }
+  .sr-hero { margin-bottom: 42px; }
+  .tile-media { aspect-ratio: 16 / 8.8; }
+  .tile-body { margin-top: -36px; padding: 0 28px 28px; }
+  .tile-name { font-size: 30px; }
+}

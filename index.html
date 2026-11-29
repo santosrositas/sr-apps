@@ -4,31 +4,26 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Apps by SR</title>
-  <meta name="description" content="Apps by SR — Colección de aplicaciones diseñadas a medida." />
-  <meta name="theme-color" content="#0b0c0e" />
+  <meta name="description" content="Apps by SR — Herramientas diseñadas a medida." />
+  <meta name="theme-color" content="#090a0c" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Apps by SR" />
-  <link rel="manifest" href="./manifest.webmanifest?v=4" />
-  <link rel="icon" type="image/svg+xml" href="./assets/icons/icon.svg?v=4" />
-  <link rel="apple-touch-icon" href="./assets/icons/icon.svg?v=4" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="./shared/icons/app-icon.svg" />
+  <link rel="apple-touch-icon" href="./shared/icons/app-icon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./assets/css/apps-core.css?v=4" />
-  <script src="./assets/js/apps-core.js?v=4"></script>
+  <link rel="stylesheet" href="./shared/tokens.css" />
+  <link rel="stylesheet" href="./shared/base.css" />
+  <link rel="stylesheet" href="./home/home.css" />
+  <script src="./shared/brand.js" defer></script>
+  <script src="./home/catalog.js" defer></script>
+  <script src="./home/home.js" defer></script>
 </head>
-<body>
-  <header class="topbar topbar-home">
-    <div class="topbar-inner">
-      <div class="topbar-left"></div>
-      <div class="topbar-actions">
-        <button id="themeToggle" class="icon-btn" type="button" aria-label="Cambiar tema"></button>
-      </div>
-    </div>
-  </header>
-
-  <main class="shell shell-home">
+<body class="home-page">
+  <main class="home-shell">
     <section class="sr-hero reveal" aria-labelledby="heroTitle">
       <div class="sr-hero-lockup">
         <h1 id="heroTitle" class="sr-hero-title">Apps</h1>
@@ -37,55 +32,10 @@
           <span class="sr-by-mark" data-sr-logo></span>
         </div>
       </div>
-      <p class="sr-hero-lead">
-        Herramientas diseñadas a medida. Abre y ejecuta al instante.
-      </p>
+      <p class="sr-hero-lead">Herramientas diseñadas a medida.</p>
     </section>
 
     <section id="appList" class="showcase-grid reveal reveal-delay-1" aria-label="Aplicaciones disponibles"></section>
   </main>
-
-  <script src="./assets/js/apps-registry.js?v=4"></script>
-  <script>
-    (function () {
-      const listEl = document.getElementById('appList');
-      const badgeEl = document.getElementById('srBadge');
-      const apps = Array.isArray(window.APPS_CATALOG) ? window.APPS_CATALOG : [];
-      const esc = window.APPS.escapeHtml;
-
-      if (badgeEl) {
-        badgeEl.addEventListener('pointermove', (e) => {
-          const rect = badgeEl.getBoundingClientRect();
-          badgeEl.style.setProperty('--mx', `${e.clientX - rect.left}px`);
-          badgeEl.style.setProperty('--my', `${e.clientY - rect.top}px`);
-        });
-      }
-
-      listEl.innerHTML = apps.map((app) => {
-        const tags = (app.tags || [])
-          .map((t) => `<span class="mono-tag">${esc(t)}</span>`)
-          .join('');
-
-        return `
-          <a class="showcase-card" href="${esc(app.href)}" data-app-id="${esc(app.id)}">
-            <div class="showcase-stage ${esc(app.stageClass || '')}">
-              ${app.stageMarkup || ''}
-            </div>
-            <div class="showcase-body">
-              <div class="showcase-head">
-                <h2 class="showcase-name">${esc(app.name)}</h2>
-                <span class="open-pill" aria-hidden="true">
-                  <span>Abrir</span>
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
-                </span>
-              </div>
-              <p class="showcase-desc">${esc(app.description)}</p>
-              <div class="showcase-tags">${tags}</div>
-            </div>
-          </a>
-        `;
-      }).join('');
-    })();
-  </script>
 </body>
 </html>
