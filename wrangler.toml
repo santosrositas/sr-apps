@@ -1,3 +1,5 @@
-name = "apps-by-sr"
+name = "sr-apps"
 compatibility_date = "2026-11-29"
-pages_build_output_dir = "."
+
+[assets]
+directory = "."
