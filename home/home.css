@@ -220,7 +220,12 @@ body.home-page {
 @media (min-width: 640px) {
   .home-shell { padding: 64px 26px 84px; }
   .sr-hero { margin-bottom: 42px; }
-  .tile-media { aspect-ratio: 16 / 8.8; }
-  .tile-body { margin-top: -36px; padding: 0 28px 28px; }
-  .tile-name { font-size: 30px; }
+  .tile-media { aspect-ratio: 16 / 10; }
+  .tile-body { margin-top: -32px; padding: 0 24px 26px; }
+  .tile-name { font-size: 26px; }
+}
+
+@media (min-width: 720px) {
+  .home-shell { max-width: 960px; }
+  .showcase-grid { grid-template-columns: repeat(2, 1fr); gap: 22px; }
 }

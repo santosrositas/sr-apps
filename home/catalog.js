@@ -12,5 +12,14 @@ window.SR_APPS_CATALOG = [
     href: './apps/video-lens/',
     artwork: './apps/video-lens/artwork.jpg',
     artworkAlt: 'Lente óptica de cine para Video Lens'
+  },
+  {
+    id: 'expert',
+    name: 'Expert',
+    description:
+      'Escribe cualquier tema y obtén al instante lo que un experto debe saber para romper el hielo.',
+    href: './apps/expert/',
+    artwork: './apps/expert/artwork.jpg',
+    artworkAlt: 'Monolito de obsidiana y brújula dorada para Expert'
   }
 ];

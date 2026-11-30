@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Expert — Apps by SR</title>
+  <meta name="description" content="Expert — Escribe cualquier tema y obtén al instante lo que un experto debe saber para romper el hielo y dominar la conversación." />
+  <meta name="theme-color" content="#090a0c" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Expert" />
+  <link rel="icon" type="image/svg+xml" href="../../shared/icons/app-icon.svg" />
+  <link rel="apple-touch-icon" href="../../shared/icons/app-icon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../../shared/tokens.css" />
+  <link rel="stylesheet" href="../../shared/base.css" />
+  <link rel="stylesheet" href="./styles.css" />
+  <script src="../../shared/brand.js" defer></script>
+  <script src="./client.js" defer></script>
+</head>
+<body class="ex-page">
+  <header class="app-topbar">
+    <div class="app-topbar-inner">
+      <a href="../../" class="back-pill" aria-label="Volver a Apps by SR">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+        <span class="sr-mini" data-sr-logo></span>
+      </a>
+
+      <span class="ex-topbar-brand">
+        <span class="ex-topbar-dot" aria-hidden="true"></span>
+        <span>Expert</span>
+      </span>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section class="ex-banner reveal" aria-labelledby="exTitle">
+      <img class="ex-banner-img" src="./artwork.jpg" alt="" aria-hidden="true" />
+      <div class="ex-banner-copy">
+        <h1 id="exTitle" class="ex-title">Expert</h1>
+        <p class="ex-lead">Domina cualquier conversación en segundos.</p>
+      </div>
+    </section>
+
+    <section class="card console-card reveal reveal-delay-1" aria-label="Generador de briefing">
+      <div class="field-group">
+        <label class="field-label" for="topicInput">¿De qué tema vas a hablar?</label>
+        <div class="topic-box">
+          <input
+            id="topicInput"
+            class="topic-input"
+            type="text"
+            autocomplete="off"
+            placeholder="Ej. Fútbol, Vinos, Fórmula 1, Relojes suizos..."
+          />
+          <button id="clearTopicBtn" class="clear-btn hidden" type="button" aria-label="Limpiar tema">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="field-group">
+        <span class="field-label">Nivel del briefing</span>
+        <div class="depth-grid" role="radiogroup" aria-label="Nivel del briefing">
+          <button class="depth-card" type="button" data-depth="quick" aria-checked="false">
+            <span class="depth-title">Rápido</span>
+            <span class="depth-sub">60 segundos</span>
+          </button>
+          <button class="depth-card active" type="button" data-depth="standard" aria-checked="true">
+            <span class="depth-title">Completo</span>
+            <span class="depth-sub">Rankings y reglas</span>
+          </button>
+          <button class="depth-card" type="button" data-depth="deep" aria-checked="false">
+            <span class="depth-title">A fondo</span>
+            <span class="depth-sub">Dossier total</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="field-group">
+        <label class="field-label" for="contextInput">Situación opcional</label>
+        <input
+          id="contextInput"
+          class="context-input"
+          type="text"
+          placeholder="Ej. Cena con amigos, junta de trabajo, primera cita..."
+        />
+      </div>
+
+      <button id="generateBtn" class="btn btn-accent generate-btn" type="button">
+        <span>Preparar briefing</span>
+      </button>
+    </section>
+
+    <!-- Loading Card -->
+    <section id="loadingCard" class="card loading-card hidden" aria-live="polite">
+      <div class="loading-head">
+        <div class="loading-ident">
+          <span class="pulse-ring" aria-hidden="true"></span>
+          <span id="loadingTitle" class="loading-title">Armando dossier de experto...</span>
+        </div>
+        <button id="cancelBtn" class="btn btn-ghost btn-sm" type="button">Cancelar</button>
+      </div>
+      <div class="loading-bar"><div class="loading-bar-fill"></div></div>
+      <p id="loadingSub" class="loading-sub">Reuniendo referentes, rankings, reglas esenciales y frases para romper el hielo.</p>
+    </section>
+
+    <!-- Error Card -->
+    <section id="errorCard" class="error-card hidden" role="alert">
+      <div class="error-title">No se pudo generar</div>
+      <div id="errorText"></div>
+    </section>
+
+    <!-- Interactive Tabbed Dossier -->
+    <article id="dossierCard" class="card dossier-card hidden" aria-label="Briefing de experto">
+      <div class="dossier-head">
+        <div class="dossier-meta-row">
+          <span id="dossierCat" class="dossier-cat"></span>
+          <span id="dossierDepthTag" class="mono-tag"></span>
+        </div>
+        <h2 id="dossierTitle" class="dossier-title"></h2>
+        <p id="dossierPitch" class="dossier-pitch"></p>
+      </div>
+
+      <nav class="dossier-tabs" role="tablist" aria-label="Secciones del briefing">
+        <button class="d-tab active" type="button" role="tab" data-tab="ice" aria-selected="true">Romper el hielo</button>
+        <button class="d-tab" type="button" role="tab" data-tab="rankings" aria-selected="false">Rankings</button>
+        <button class="d-tab" type="button" role="tab" data-tab="rules" aria-selected="false">Bases y reglas</button>
+        <button class="d-tab" type="button" role="tab" data-tab="vocab" aria-selected="false">Vocabulario</button>
+      </nav>
+
+      <div id="panelIce" class="dossier-body"></div>
+      <div id="panelRankings" class="dossier-body hidden"></div>
+      <div id="panelRules" class="dossier-body hidden"></div>
+      <div id="panelVocab" class="dossier-body hidden"></div>
+
+      <div class="dossier-actions">
+        <div class="dossier-actions-group">
+          <button id="copyDossierBtn" class="btn btn-ghost btn-sm" type="button">Copiar todo</button>
+          <button id="shareDossierBtn" class="btn btn-ghost btn-sm" type="button">Compartir</button>
+        </div>
+        <button id="newTopicBtn" class="btn btn-ghost btn-sm" type="button">Nuevo tema</button>
+      </div>
+
+      <!-- Follow-up Conversation Coach -->
+      <div class="coach-box">
+        <span class="eyebrow">Pregunta rápida sobre este tema</span>
+        <div id="coachLog" class="coach-log"></div>
+        <form id="coachForm" class="coach-form">
+          <input
+            id="coachInput"
+            type="text"
+            placeholder="Ej. ¿Qué digo si mencionan la Champions o Liga MX?"
+            autocomplete="off"
+          />
+          <button id="coachSendBtn" class="btn btn-accent btn-sm coach-send-btn" type="submit">Enviar</button>
+        </form>
+      </div>
+    </article>
+
+    <!-- Recent Briefings -->
+    <section id="historySection" class="history-section hidden" aria-label="Briefings recientes">
+      <div class="history-head">
+        <span class="eyebrow">Recientes</span>
+        <button id="clearHistoryBtn" class="btn btn-ghost btn-sm" type="button">Limpiar</button>
+      </div>
+      <div id="historyList" class="history-list"></div>
+    </section>
+  </main>
+</body>
+</html>

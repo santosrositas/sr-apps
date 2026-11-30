@@ -1040,3 +1040,223 @@ async def chat_about_video(
 
     answer, _ = await call_gemini_generate(api_key=api_key, model=model, contents=contents)
     return {"ok": True, "answer": answer}
+
+
+# ---------------------------------------------------------------------------
+# App 02 · Expert — Instant Briefing Dossier & Conversation Coach
+# ---------------------------------------------------------------------------
+class ExpertRequest(BaseModel):
+    topic: str = Field(..., min_length=2, max_length=240)
+    depth: Literal["quick", "standard", "deep"] = "standard"
+    context: Optional[str] = Field(default=None, max_length=240)
+    model: Optional[str] = None
+
+
+class ExpertChatRequest(BaseModel):
+    topic: str = Field(..., min_length=2, max_length=240)
+    question: str = Field(..., min_length=1, max_length=1000)
+    history: list[ChatTurn] = Field(default_factory=list)
+    model: Optional[str] = None
+
+
+def build_expert_prompt(topic: str, depth: str, context: Optional[str]) -> str:
+    depth_guidance = {
+        "quick": (
+            "Nivel RÁPIDO (lectura de 60 segundos antes de entrar a la sala): "
+            "conciso, de alto impacto, 3 frases para romper el hielo, 4 preguntas inteligentes, "
+            "2 bloques clave en rankings (5-8 datos cada uno), 2 bloques en fundamentals, 6 términos en vocabulary."
+        ),
+        "deep": (
+            "Nivel A FONDO (dossier completo de conocedor): "
+            "muy rico en datos reales y precisos; 4 frases para romper el hielo, 5 preguntas inteligentes, "
+            "3 a 4 bloques completos en rankings (incluyendo top 8 regiones/ligas/exponentes cuando aplique), "
+            "3 bloques en fundamentals, 10 términos en vocabulary, 4 debates clásicos, 4 errores a evitar."
+        ),
+        "standard": (
+            "Nivel ESTÁNDAR (equilibrio perfecto entre profundidad real y lectura ágil en celular): "
+            "3 a 4 frases para romper el hielo, 4 a 5 preguntas inteligentes, "
+            "3 bloques completos en rankings (incluyendo referentes históricos/actuales y top 8 ligas/regiones/categorías cuando aplique), "
+            "2 a 3 bloques en fundamentals (posiciones/reglas/estructura según el tema), "
+            "8 términos en vocabulary, 3 a 4 puntos de actualidad, 3 debates clásicos, 3 errores de novato."
+        ),
+    }.get(depth, "")
+
+    ctx_line = (
+        f"\nCONTEXTO DE LA CONVERSACIÓN: {context.strip()} (adapta el tono y los rompe-hielo a esta situación)."
+        if context and context.strip()
+        else ""
+    )
+
+    return (
+        "Eres EXPERT, un asesor de inteligencia conversacional de primer nivel. "
+        "Tu misión es preparar en segundos a alguien que NO sabe nada de un tema para que pueda romper el hielo, "
+        "entender la conversación y aportar comentarios inteligentes con seguridad.\n\n"
+        f"TEMA SOLICITADO: {topic.strip()}\n"
+        f"{depth_guidance}{ctx_line}\n\n"
+        "REGLAS DE CALIDAD:\n"
+        "- Responde SIEMPRE en español natural, elegante, directo y actualizado (año 2026), sin relleno ni frases genéricas.\n"
+        "- Da NOMBRES REALES, datos concretos, cifras o referencias verificables que un experto de verdad maneja.\n"
+        "- ADAPTA LOS BLOQUES AL DOMINIO DEL TEMA:\n"
+        "  * Ejemplo DEPORTES (como fútbol): en `rankings` incluye bloques dedicados a: "
+        "(1) Referentes clave (mejores jugadores históricos, mejor jugador actual, mayor goleador histórico, mejor portero histórico y actual, mejor DT histórico y actual), "
+        "(2) Mejor equipo actual por liga (las 8 ligas más importantes del mundo: Premier League, LaLiga, Serie A, Bundesliga, Ligue 1, Brasileirão, Liga MX y Liga Argentina o Eredivisie), "
+        "(3) Mejor equipo histórico de esas mismas 8 ligas. "
+        "Y en `fundamentals` incluye un bloque de Posiciones clave y un bloque de Reglas esenciales.\n"
+        "  * Ejemplo OTROS TEMAS (vinos, Fórmula 1, relojes, cine, arquitectura, café, finanzas, IA, arte, música, gastronomía, NFL, etc.): "
+        "aplica exactamente el mismo nivel de rigor: referentes históricos y actuales, top exponentes por región/categoría/marca, "
+        "cómo funciona / reglas / estructura esencial, vocabulario de experto y debates clásicos.\n\n"
+        "DEVUELVE EXCLUSIVAMENTE UN OBJETO JSON VÁLIDO con exactamente esta estructura:\n"
+        "{\n"
+        '  "topic": "Nombre limpio y bien escrito del tema",\n'
+        '  "category": "Categoría breve (2-3 palabras, ej. Deporte global, Alta relojería, Enología)",\n'
+        '  "elevator_pitch": "Explicación brillante en 2 frases de qué es y por qué importa.",\n'
+        '  "icebreakers": [\n'
+        '    {"line": "Frase natural lista para decir en voz alta", "why": "Por qué suena a experto y qué conversación abre"}\n'
+        "  ],\n"
+        '  "smart_questions": ["Pregunta inteligente para lanzarle a un conocedor"],\n'
+        '  "rankings": [\n'
+        '    {\n'
+        '      "group": "Nombre del bloque (ej. Referentes clave / Top 8 ligas — Actual / Top 8 ligas — Histórico)",\n'
+        '      "items": [\n'
+        '        {"label": "Categoría o liga", "value": "Nombre(s) exacto(s)", "note": "Dato clave breve que respalda por qué"}\n'
+        "      ]\n"
+        "    }\n"
+        "  ],\n"
+        '  "fundamentals": [\n'
+        '    {\n'
+        '      "title": "Nombre del apartado (ej. Posiciones clave / Reglas esenciales / Cómo funciona)",\n'
+        '      "items": [\n'
+        '        {"term": "Concepto o posición", "detail": "Explicación clara y directa en 1-2 líneas"}\n'
+        "      ]\n"
+        "    }\n"
+        "  ],\n"
+        '  "vocabulary": [\n'
+        '    {"term": "Término o jerga", "meaning": "Significado práctico para entenderlo al instante"}\n'
+        "  ],\n"
+        '  "current_pulse": ["Tema o tendencia actual clave del momento"],\n'
+        '  "classic_debates": [\n'
+        '    {"debate": "Nombre del debate clásico", "angle": "Ángulo inteligente para opinar sin quedar básico"}\n'
+        "  ],\n"
+        '  "avoid_saying": ["Error típico de principiante que conviene evitar"]\n'
+        "}"
+    )
+
+
+def _parse_json_object(raw: str) -> dict[str, Any]:
+    text = raw.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*", "", text)
+        text = re.sub(r"\s*```$", "", text)
+    try:
+        obj = json.loads(text)
+        if isinstance(obj, dict):
+            return obj
+    except Exception:
+        pass
+
+    start = text.find("{")
+    end = text.rfind("}")
+    if start != -1 and end > start:
+        obj = json.loads(text[start : end + 1])
+        if isinstance(obj, dict):
+            return obj
+    raise ValueError("No se pudo interpretar el JSON estructurado del briefing.")
+
+
+async def call_gemini_json(
+    api_key: str,
+    model: str,
+    prompt: str,
+) -> tuple[dict[str, Any], str]:
+    async def _run(target_model: str) -> dict[str, Any]:
+        url = f"{GEMINI_BASE}/v1beta/models/{target_model}:generateContent"
+        body: dict[str, Any] = {
+            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "generationConfig": {
+                "responseMimeType": "application/json",
+                "thinkingConfig": {"thinkingLevel": "LOW"},
+            },
+        }
+        async with httpx.AsyncClient(timeout=55.0) as client:
+            resp = await client.post(
+                url,
+                headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                json=body,
+            )
+        if resp.status_code >= 400:
+            raise HTTPException(
+                status_code=resp.status_code if resp.status_code in (400, 401, 403, 404, 429) else 502,
+                detail=extract_gemini_error(resp, f"Error de Gemini API (HTTP {resp.status_code})."),
+            )
+        data = resp.json()
+        candidates = data.get("candidates") or []
+        if not candidates:
+            raise HTTPException(status_code=502, detail="Gemini no devolvió contenido para este tema.")
+        parts = (candidates[0].get("content") or {}).get("parts") or []
+        raw_text = "\n".join(p.get("text", "") for p in parts if p.get("text") and not p.get("thought")).strip()
+        if not raw_text:
+            raise HTTPException(status_code=502, detail="Respuesta vacía de Gemini.")
+        return _parse_json_object(raw_text)
+
+    try:
+        parsed = await _run(model)
+        return parsed, model
+    except (httpx.TimeoutException, ValueError, HTTPException) as exc:
+        if isinstance(exc, HTTPException) and exc.status_code in (400, 401, 403, 429):
+            raise
+        if model != FALLBACK_MODEL:
+            parsed = await _run(FALLBACK_MODEL)
+            return parsed, FALLBACK_MODEL
+        if isinstance(exc, HTTPException):
+            raise
+        raise HTTPException(status_code=502, detail="No se pudo estructurar el briefing. Intenta de nuevo.") from exc
+
+
+@app.post("/api/expert")
+async def generate_expert_briefing(
+    req: ExpertRequest,
+    x_gemini_key: Optional[str] = Header(default=None),
+) -> dict[str, Any]:
+    api_key = resolve_api_key(x_gemini_key)
+    model = resolve_model(req.model)
+    prompt = build_expert_prompt(req.topic, req.depth, req.context)
+    briefing, used_model = await call_gemini_json(api_key=api_key, model=model, prompt=prompt)
+    return {
+        "ok": True,
+        "model": used_model,
+        "depth": req.depth,
+        "briefing": briefing,
+    }
+
+
+@app.post("/api/expert/chat")
+async def expert_followup_chat(
+    req: ExpertChatRequest,
+    x_gemini_key: Optional[str] = Header(default=None),
+) -> dict[str, Any]:
+    api_key = resolve_api_key(x_gemini_key)
+    model = resolve_model(req.model)
+
+    contents: list[dict[str, Any]] = [
+        {
+            "role": "user",
+            "parts": [
+                {
+                    "text": (
+                        f"Eres EXPERT, un asesor conversacional sobre el tema '{req.topic.strip()}'. "
+                        "Responde en español claro, directo, elegante y útil para alguien que quiere lucirse en una conversación real. "
+                        "Da datos concretos, nombres reales y respuestas fáciles de escanear en celular (sin saludos ni relleno)."
+                    )
+                }
+            ],
+        }
+    ]
+
+    for turn in req.history[-10:]:
+        contents.append({"role": turn.role, "parts": [{"text": turn.text}]})
+
+    contents.append({"role": "user", "parts": [{"text": req.question.strip()}]})
+
+    answer, _ = await call_gemini_generate(api_key=api_key, model=model, contents=contents)
+    return {"ok": True, "answer": answer}
+
