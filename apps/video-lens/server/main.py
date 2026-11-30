@@ -21,10 +21,12 @@ import subprocess
 import tempfile
 import time
 import uuid
+import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Literal, Optional
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote_plus, urlparse
 
 import httpx
 from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
@@ -1070,67 +1072,341 @@ def _today_es() -> str:
     return f"{now.day} de {months[now.month - 1]} de {now.year}"
 
 
-def _extract_grounding_sources(data: dict[str, Any]) -> list[dict[str, str]]:
-    candidates = data.get("candidates") or []
-    if not candidates:
-        return []
-    meta = candidates[0].get("groundingMetadata") or {}
-    chunks = meta.get("groundingChunks") or []
-    sources: list[dict[str, str]] = []
-    seen: set[str] = set()
-    for ch in chunks:
-        web = ch.get("web") or {}
-        url = (web.get("uri") or "").strip()
-        title = (web.get("title") or "").strip()
-        if not url or url in seen:
-            continue
-        seen.add(url)
-        if not title:
-            title = urlparse(url).netloc or "Fuente web"
-        sources.append({"title": title[:80], "url": url})
-        if len(sources) >= 6:
-            break
-    return sources
+class _WikiTableTextParser(HTMLParser):
+    """Converts MediaWiki parsed HTML into compact text preserving headings and table rows."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.out: list[str] = []
+        self._skip_depth = 0
+        self._in_cell = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, Optional[str]]]) -> None:
+        if tag in ("style", "script", "sup"):
+            self._skip_depth += 1
+            return
+        if self._skip_depth:
+            return
+        if tag in ("h2", "h3", "h4"):
+            self.out.append("\n### ")
+        elif tag == "tr":
+            self.out.append("\n")
+        elif tag in ("td", "th"):
+            if self._in_cell:
+                self.out.append(" | ")
+            self._in_cell = True
+        elif tag in ("p", "li", "br"):
+            self.out.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in ("style", "script", "sup"):
+            self._skip_depth = max(0, self._skip_depth - 1)
+            return
+        if self._skip_depth:
+            return
+        if tag in ("h2", "h3", "h4"):
+            self.out.append("\n")
+        elif tag == "tr":
+            self._in_cell = False
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth:
+            return
+        cleaned = re.sub(r"\s+", " ", data)
+        if cleaned.strip():
+            self.out.append(cleaned)
+
+    def get_text(self) -> str:
+        raw = "".join(self.out)
+        raw = re.sub(r"\n{3,}", "\n\n", raw)
+        lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+        return "\n".join(lines)
 
 
-def build_expert_research_prompt(topic: str, depth: str, today_str: str) -> str:
-    return (
-        f"HOY ES {today_str}. Usa Google Search para investigar información REAL, VERIFICADA y "
-        f"TOTALMENTE ACTUALIZADA A HOY ({today_str}) sobre el tema: \"{topic.strip()}\".\n\n"
-        "REGLAS ESTRICTAS DE ACTUALIDAD:\n"
-        f"- Verifica siempre qué está ocurriendo HOY ({today_str}). NUNCA des datos viejos de años pasados como si fueran actuales.\n"
-        "- Si un torneo, temporada, película, serie, álbum, modelo de IA o indicador económico cambió recientemente, busca el dato más reciente.\n\n"
-        "INVESTIGA LO OBVIO Y FUNDAMENTAL SEGÚN EL TIPO DE TEMA:\n"
-        "1. **Si es una liga o deporte (ej. Fútbol Mexicano / Liga MX, Premier League, Champions, NBA, NFL, F1, MLB):**\n"
-        "   - Torneo o temporada ACTUAL en curso (o recién concluida si está en pausa) con fecha exacta.\n"
-        "   - TABLA GENERAL ACTUAL completa (idealmente los 18 equipos en Liga MX o top 12-16) con Posición, Equipo, PJ, G, E, P, Puntos.\n"
-        "   - ÚLTIMOS RESULTADOS reales de la jornada o Liguilla/playoffs más reciente (con marcadores exactos y jornada/fase).\n"
-        "   - TABLA DE GOLEO / líderes estadísticos actuales, CAMPEÓN VIGENTE, MEJOR EQUIPO ACTUAL, MEJOR JUGADOR ACTUAL y MEJOR DT ACTUAL.\n"
-        "   - Lista completa de los equipos participantes (los 18 clubes en Liga MX con ciudad/apodo/títulos).\n"
-        "   - SECCIÓN HISTÓRICA separada: clubes más ganadores con número exacto de títulos, máximos goleadores históricos, mejores jugadores/porteros/DTs históricos y clásicos.\n"
-        "2. **Si es un universo cinematográfico, franquicia o saga (ej. Marvel MCU, Star Wars, DC, Harry Potter, anime):**\n"
-        "   - ÚLTIMA PELÍCULA estrenada (título + mes/año), ÚLTIMA SERIE estrenada (título + mes/año), PRÓXIMA PELÍCULA (título + fecha de estreno) y PRÓXIMA SERIE (título + fecha).\n"
-        "   - LISTA COMPLETA Y CRONOLÓGICA DE TODAS LAS PELÍCULAS separadas por FASE (en Marvel MCU: TODAS las películas de Fase 1, Fase 2, Fase 3, Fase 4, Fase 5 y Fase 6 con año, director/protagonista y por qué importa; no omitas películas principales).\n"
-        "   - Series clave actuales y de Disney+/streaming por fase.\n"
-        "   - LISTADO AMPLIO DE SUPERHÉROES Y VILLANOS clave agrupados por facción (Vengadores originales, Nueva generación, Mutantes/X-Men, Cuatro Fantásticos, Guardianes/Cósmicos, Villanos icónicos) con actor y rol.\n"
-        "   - Récords históricos (películas más taquilleras, hitos de la saga).\n"
-        "3. **Si es Economía, Finanzas, Mercados o Cripto:**\n"
-        "   - Datos ACTUALES hoy (tasas Fed y Banxico, inflación EE.UU./México, nivel S&P 500, tipo de cambio USD/MXN, activos líderes, noticias macro de esta semana).\n"
-        "   - Empresas/activos/inversionistas referentes actuales e históricos, indicadores esenciales y jerga.\n"
-        "4. **Si es AI, Fotografía, Música/Artistas, Películas/Cine, Lectura/Libros o cualquier otro tema:**\n"
-        "   - Estado ACTUAL hoy (últimos lanzamientos/modelos/discos/películas, próximos estrenos/eventos, líderes actuales con cifras reales).\n"
-        "   - Catálogo completo o representativo agrupado por eras/categorías/fases.\n"
-        "   - Directorio de figuras/artistas/autores/marcas clave.\n"
-        "   - Sección HISTÓRICA (clásicos, récords, pioneros) + bases técnicas/reglas + vocabulario + debates.\n\n"
-        f"Nivel de detalle: {depth}. Devuelve un dossier de investigación denso, preciso, bien organizado con fechas y cifras exactas."
+def _detect_espn_league(topic: str) -> Optional[tuple[str, str, str]]:
+    t = re.sub(r"\s+", " ", topic.strip().lower())
+    t_norm = (
+        t.replace("á", "a").replace("é", "e").replace("í", "i")
+        .replace("ó", "o").replace("ú", "u")
     )
+    rules = [
+        (("futbol mexicano", "liga mx", "ligamx", "clausura", "apertura", "futbol de mexico"), ("soccer", "mex.1", "Liga MX")),
+        (("premier league", "futbol ingles"), ("soccer", "eng.1", "Premier League")),
+        (("la liga", "laliga", "futbol espanol"), ("soccer", "esp.1", "LaLiga")),
+        (("champions", "ucl"), ("soccer", "uefa.champions", "UEFA Champions League")),
+        (("serie a", "futbol italiano"), ("soccer", "ita.1", "Serie A")),
+        (("bundesliga", "futbol aleman"), ("soccer", "ger.1", "Bundesliga")),
+        (("ligue 1", "futbol frances"), ("soccer", "fra.1", "Ligue 1")),
+        (("mls",), ("soccer", "usa.1", "MLS")),
+        (("nba", "basquetbol", "baloncesto"), ("basketball", "nba", "NBA")),
+        (("nfl", "futbol americano"), ("football", "nfl", "NFL")),
+        (("mlb", "beisbol"), ("baseball", "mlb", "MLB")),
+        (("formula 1", "f1"), ("racing", "f1", "Formula 1")),
+    ]
+    for keywords, target in rules:
+        if any(k in t_norm for k in keywords):
+            return target
+    return None
+
+
+async def _fetch_espn_sports(
+    client: httpx.AsyncClient,
+    sport: str,
+    league: str,
+    label: str,
+) -> tuple[str, list[dict[str, str]]]:
+    parts: list[str] = [f"=== DATOS EN VIVO DE ESPN ({label}) ==="]
+    sources: list[dict[str, str]] = []
+
+    tz_mx = timezone(timedelta(hours=-6))
+    now = datetime.now(tz_mx)
+    start_dt = (now - timedelta(days=18)).strftime("%Y%m%d")
+    end_dt = (now + timedelta(days=7)).strftime("%Y%m%d")
+
+    standings_url = f"https://site.api.espn.com/apis/v2/sports/{sport}/{league}/standings"
+    scoreboard_url = f"https://site.api.espn.com/apis/site/v2/sports/{sport}/{league}/scoreboard?dates={start_dt}-{end_dt}"
+    news_url = f"https://site.api.espn.com/apis/site/v2/sports/{sport}/{league}/news"
+
+    resps = await asyncio.gather(
+        client.get(standings_url),
+        client.get(scoreboard_url),
+        client.get(news_url),
+        return_exceptions=True,
+    )
+
+    # 1. Standings
+    if isinstance(resps[0], httpx.Response) and resps[0].status_code == 200:
+        try:
+            sd = resps[0].json()
+            season_name = sd.get("name") or label
+            parts.append(f"\n[TABLA GENERAL ACTUAL — {season_name}]")
+            groups = sd.get("children") or ([sd] if sd.get("standings") else [])
+            for grp in groups[:3]:
+                gname = grp.get("name") or ""
+                entries = (grp.get("standings") or {}).get("entries") or []
+                if not entries:
+                    continue
+                if gname:
+                    parts.append(f"Grupo/Torneo: {gname}")
+                for idx, entry in enumerate(entries[:20], start=1):
+                    team = (entry.get("team") or {}).get("displayName") or "?"
+                    st = {s.get("name"): s.get("displayValue") for s in (entry.get("stats") or [])}
+                    rank = st.get("rank") or str(idx)
+                    if sport == "soccer":
+                        parts.append(
+                            f"{rank}. {team} | PJ:{st.get('gamesPlayed','-')} G:{st.get('wins','-')} "
+                            f"E:{st.get('ties','-')} P:{st.get('losses','-')} DG:{st.get('pointDifferential','-')} Pts:{st.get('points','-')}"
+                        )
+                    else:
+                        parts.append(
+                            f"{rank}. {team} | W:{st.get('wins','-')} L:{st.get('losses','-')} PCT:{st.get('winPercent', st.get('points','-'))}"
+                        )
+            sources.append({"title": f"ESPN · {label} Tabla", "url": "https://www.espn.com.mx/"})
+        except Exception:
+            pass
+
+    # 2. Recent & Upcoming Scoreboard
+    if isinstance(resps[1], httpx.Response) and resps[1].status_code == 200:
+        try:
+            sb = resps[1].json()
+            events = sb.get("events") or []
+            if events:
+                parts.append("\n[RESULTADOS RECIENTES Y PRÓXIMOS PARTIDOS]")
+                for ev in events[-16:]:
+                    comp = (ev.get("competitions") or [{}])[0]
+                    comps = comp.get("competitors") or []
+                    home = next((c for c in comps if c.get("homeAway") == "home"), comps[0] if comps else {})
+                    away = next((c for c in comps if c.get("homeAway") == "away"), comps[1] if len(comps) > 1 else {})
+                    h_name = (home.get("team") or {}).get("shortDisplayName") or (home.get("team") or {}).get("displayName") or ""
+                    a_name = (away.get("team") or {}).get("shortDisplayName") or (away.get("team") or {}).get("displayName") or ""
+                    h_score = home.get("score", "")
+                    a_score = away.get("score", "")
+                    st_detail = ((ev.get("status") or {}).get("type") or {}).get("shortDetail") or ""
+                    date_s = (ev.get("date") or "")[:10]
+                    parts.append(f"{date_s} | {h_name} {h_score} - {a_score} {a_name} ({st_detail})")
+        except Exception:
+            pass
+
+    # 3. Live News
+    if isinstance(resps[2], httpx.Response) and resps[2].status_code == 200:
+        try:
+            nd = resps[2].json()
+            articles = nd.get("articles") or []
+            if articles:
+                parts.append("\n[NOTICIAS RECIENTES ESPN]")
+                for art in articles[:8]:
+                    pub = (art.get("published") or "")[:10]
+                    hl = art.get("headline") or ""
+                    desc = art.get("description") or ""
+                    if hl:
+                        parts.append(f"- ({pub}) {hl}: {desc[:160]}")
+        except Exception:
+            pass
+
+    return "\n".join(parts), sources
+
+
+async def _fetch_google_news_rss(
+    client: httpx.AsyncClient,
+    query: str,
+    limit: int = 12,
+) -> tuple[str, list[dict[str, str]]]:
+    url = f"https://news.google.com/rss/search?q={quote_plus(query)}&hl=es-419&gl=MX&ceid=MX:es-419"
+    try:
+        resp = await client.get(url)
+        if resp.status_code != 200:
+            return "", []
+        root = ET.fromstring(resp.text)
+        items = root.findall(".//item")[:limit]
+        lines = [f"=== NOTICIAS RECIENTES EN VIVO ({query}) ==="]
+        sources: list[dict[str, str]] = []
+        for it in items:
+            title = (it.findtext("title") or "").strip()
+            pub = (it.findtext("pubDate") or "").strip()[:22]
+            link = (it.findtext("link") or "").strip()
+            if title:
+                lines.append(f"- [{pub}] {title}")
+            if link and len(sources) < 3:
+                src_el = it.find("source")
+                src_name = (src_el.text if src_el is not None and src_el.text else "Google News").strip()
+                sources.append({"title": f"{src_name} · {title[:42]}", "url": link})
+        return "\n".join(lines), sources
+    except Exception:
+        return "", []
+
+
+async def _fetch_wiki_page_parsed(
+    client: httpx.AsyncClient,
+    lang: str,
+    title: str,
+    max_chars: int = 11000,
+) -> tuple[str, Optional[dict[str, str]]]:
+    api = f"https://{lang}.wikipedia.org/w/api.php"
+    try:
+        resp = await client.get(
+            api,
+            params={
+                "action": "parse",
+                "page": title,
+                "prop": "text",
+                "redirects": "1",
+                "format": "json",
+            },
+        )
+        if resp.status_code != 200:
+            return "", None
+        data = resp.json()
+        parsed = data.get("parse") or {}
+        html_body = (parsed.get("text") or {}).get("*") or ""
+        if not html_body:
+            return "", None
+        parser = _WikiTableTextParser()
+        parser.feed(html_body)
+        text = parser.get_text()[:max_chars]
+        page_title = parsed.get("title") or title
+        url = f"https://{lang}.wikipedia.org/wiki/{quote_plus(page_title.replace(' ', '_'))}"
+        return f"=== WIKIPEDIA ({lang.upper()}): {page_title} ===\n{text}", {
+            "title": f"Wikipedia · {page_title}",
+            "url": url,
+        }
+    except Exception:
+        return "", None
+
+
+async def _fetch_wikipedia_context(
+    client: httpx.AsyncClient,
+    topic: str,
+) -> tuple[str, list[dict[str, str]]]:
+    t_low = topic.strip().lower()
+    tasks: list[Any] = []
+
+    # Smart domain-specific structured catalog pages (preserves full Phase 1-6 film & series tables!)
+    if any(k in t_low for k in ("mcu", "marvel", "ucm", "avengers", "vengadores")):
+        tasks.append(_fetch_wiki_page_parsed(client, "en", "List of Marvel Cinematic Universe films", 12000))
+        tasks.append(_fetch_wiki_page_parsed(client, "en", "List of Marvel Cinematic Universe television series", 7000))
+    elif any(k in t_low for k in ("star wars", "guerra de las galaxias")):
+        tasks.append(_fetch_wiki_page_parsed(client, "en", "List of Star Wars films", 9000))
+        tasks.append(_fetch_wiki_page_parsed(client, "en", "List of Star Wars television series", 6000))
+    elif any(k in t_low for k in ("liga mx", "futbol mexicano", "fútbol mexicano")):
+        tasks.append(_fetch_wiki_page_parsed(client, "es", "Primera División de México", 9000))
+    else:
+        # Generic ES + EN Wikipedia search -> fetch top matching article
+        async def _search_and_fetch(lang: str, limit_chars: int) -> tuple[str, Optional[dict[str, str]]]:
+            try:
+                sr = await client.get(
+                    f"https://{lang}.wikipedia.org/w/api.php",
+                    params={
+                        "action": "query",
+                        "list": "search",
+                        "srsearch": topic.strip(),
+                        "srlimit": "1",
+                        "format": "json",
+                    },
+                )
+                if sr.status_code != 200:
+                    return "", None
+                hits = ((sr.json().get("query") or {}).get("search")) or []
+                if not hits:
+                    return "", None
+                return await _fetch_wiki_page_parsed(client, lang, hits[0]["title"], limit_chars)
+            except Exception:
+                return "", None
+
+        tasks.append(_search_and_fetch("es", 8500))
+        tasks.append(_search_and_fetch("en", 6500))
+
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+    texts: list[str] = []
+    sources: list[dict[str, str]] = []
+    for res in results:
+        if isinstance(res, tuple) and res[0]:
+            texts.append(res[0])
+            if res[1]:
+                sources.append(res[1])
+    return "\n\n".join(texts), sources
+
+
+async def fetch_live_topic_context(topic: str) -> tuple[str, list[dict[str, str]]]:
+    """Fetches real-time web context in parallel from free public sources (ESPN, Wikipedia, Google News RSS)."""
+    headers = {
+        "User-Agent": "AppsBySR-Expert/2.0 (https://sr-apps.santosricardomr.workers.dev; contact@sr-apps.dev)",
+        "Accept": "application/json, application/xml, text/xml, */*",
+    }
+    espn_match = _detect_espn_league(topic)
+
+    async with httpx.AsyncClient(timeout=12.0, headers=headers, follow_redirects=True) as client:
+        tasks: list[Any] = [
+            _fetch_google_news_rss(client, topic.strip(), limit=12),
+            _fetch_wikipedia_context(client, topic.strip()),
+        ]
+        if espn_match:
+            sport, league, label = espn_match
+            tasks.insert(0, _fetch_espn_sports(client, sport, league, label))
+
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+
+    chunks: list[str] = []
+    sources: list[dict[str, str]] = []
+    seen_urls: set[str] = set()
+    for res in results:
+        if isinstance(res, tuple):
+            txt, srcs = res
+            if txt:
+                chunks.append(txt)
+            for s in srcs:
+                u = s.get("url") or ""
+                if u and u not in seen_urls and len(sources) < 6:
+                    seen_urls.add(u)
+                    sources.append(s)
+
+    return "\n\n".join(chunks), sources
 
 
 def build_expert_composer_prompt(
     topic: str,
     depth: str,
     today_str: str,
-    research_text: str,
+    live_context: str,
 ) -> str:
     depth_note = {
         "quick": (
@@ -1149,42 +1425,48 @@ def build_expert_composer_prompt(
         ),
     }.get(depth, "")
 
+    context_block = (
+        "USA PRIORITARIAMENTE ESTOS DATOS REALES RECIÉN OBTENIDOS EN VIVO (NO contradigas posiciones, marcadores, fechas ni listas reales de aquí):\n"
+        "--- INICIO DE DATOS EN VIVO ---\n"
+        f"{live_context[:26000]}\n"
+        "--- FIN DE DATOS EN VIVO ---\n\n"
+        if live_context.strip()
+        else ""
+    )
+
     return (
         f"Eres el arquitecto de datos de EXPERT, un dashboard interactivo de nivel editorial (estilo Apple Sports × Bloomberg). "
         f"HOY ES {today_str}.\n\n"
         f"TEMA: {topic.strip()}\n"
         f"{depth_note}\n\n"
-        "USA PRIORITARIAMENTE ESTOS DATOS VERIFICADOS EN VIVO (NO inventes resultados ni fechas distintas si ya aparecen aquí):\n"
-        "--- INICIO DE INVESTIGACIÓN EN VIVO ---\n"
-        f"{research_text[:28000]}\n"
-        "--- FIN DE INVESTIGACIÓN EN VIVO ---\n\n"
+        f"{context_block}"
         "DISEÑA UN DASHBOARD DINÁMICO ADAPTADO AL TEMA usando el catálogo de widgets (`sections`). "
-        "Elige los widgets que sean OBVIOS e INDISPENSABLES para este tema:\n"
-        "- Para **Fútbol Mexicano / ligas deportivas**:\n"
-        "  * `pulse_cards`: Torneo actual (`live`), Líder actual, Campeón vigente, Líder de goleo, Mejor jugador actual.\n"
-        "  * Banda `ACTUALIDAD`: (1) widget `table` con la **Tabla General** completa (columnas `[\"#\", \"Equipo\", \"PJ\", \"G\", \"E\", \"P\", \"Pts\"]`, los 18 equipos si es Liga MX, `highlight_top: 6`), "
-        "(2) widget `scoreboard` con **Últimos resultados** reales, (3) widget `table` con **Tabla de Goleo Actual**, "
-        "(4) widget `spotlights` con **Mejor jugador, mejor equipo y mejor DT actuales**, (5) widget `roster` con los **Equipos de la liga** agrupados (ej. Los 4 Grandes, Regios, Históricos, Otros).\n"
-        "  * Banda `HISTÓRICO`: (6) widget `table` con **Más campeonatos en la historia**, (7) widget `spotlights` con **Leyendas y récords históricos**.\n"
-        "  * Banda `GUÍA`: (8) widget `guide` con formato de competencia (Liguilla, Play-In, posiciones y reglas).\n"
+        "Incluye siempre lo OBVIO e INDISPENSABLE para este tema, totalmente actualizado a hoy:\n"
+        "- Para **Fútbol Mexicano / Liga MX / ligas deportivas**:\n"
+        "  * `pulse_cards`: Torneo actual (`live`), Líder actual, Campeón vigente, Líder de goleo actual, Mejor jugador actual.\n"
+        "  * Banda `ACTUALIDAD`: (1) widget `table` con la **Tabla General** completa extraída de los datos en vivo (`[\"#\", \"Equipo\", \"PJ\", \"G\", \"E\", \"P\", \"Pts\"]`, los 18 equipos si es Liga MX, `highlight_top: 6`), "
+        "(2) widget `scoreboard` con **Últimos resultados** reales (usando los marcadores en vivo), (3) widget `table` con **Goleadores actuales**, "
+        "(4) widget `spotlights` con **Mejor jugador actual, Mejor equipo actual y Mejor DT**, (5) widget `roster` con los **18 equipos de la Liga MX** agrupados (`Los 4 Grandes`, `Regios`, `Históricos`, `Otros`).\n"
+        "  * Banda `HISTÓRICO`: (6) widget `table` con **Más títulos en la historia**, (7) widget `spotlights` con **Leyendas, máximos goleadores y clásicos históricos**.\n"
+        "  * Banda `GUÍA`: (8) widget `guide` con formato (Liguilla, Play-In, posiciones y reglas).\n"
         "- Para **Marvel MCU / universos cinematográficos / sagas**:\n"
         "  * `pulse_cards`: Última película (`released`), Última serie (`released`), Próxima película (`upcoming`), Próxima serie (`upcoming`), Saga actual (`live`), Películas totales.\n"
-        "  * Banda `ACTUALIDAD`: (1) widget `releases` con **Últimos y próximos estrenos** (Última película, Última serie, Próxima película, Próxima serie y siguientes grandes eventos con fechas exactas), "
-        "(2) widget `spotlights` con el **Estado actual de la saga**.\n"
-        "  * Banda `CATÁLOGO`: (3) widget `carousel` con `group_filter: true` que incluya **TODAS LAS PELÍCULAS DEL MCU** en orden cronológico separadas por `group` (`\"Fase 1\"`, `\"Fase 2\"`, `\"Fase 3\"`, `\"Fase 4\"`, `\"Fase 5\"`, `\"Fase 6\"`), "
+        "  * Banda `ACTUALIDAD`: (1) widget `releases` con **Últimos y próximos estrenos** (Última película, Última serie, Próxima película, Próxima serie y próximos eventos clave con fechas exactas), "
+        "(2) widget `spotlights` con el **Estado actual del MCU**.\n"
+        "  * Banda `CATÁLOGO`: (3) widget `carousel` con `group_filter: true` que incluya **TODAS LAS PELÍCULAS DEL MCU** en orden cronológico extraídas de los datos de Wikipedia, separadas por `group` (`\"Fase 1\"`, `\"Fase 2\"`, `\"Fase 3\"`, `\"Fase 4\"`, `\"Fase 5\"`, `\"Fase 6\"` — ¡incluye TODAS las películas, no solo 5 o 6!), "
         "(4) widget `carousel` con **Series clave de Disney+** separadas por fase, "
-        "(5) widget `roster` con **Superhéroes y villanos clave** agrupados por facción (`Vengadores`, `Mutantes / X-Men`, `Cuatro Fantásticos`, `Nueva generación`, `Villanos`).\n"
-        "  * Banda `HISTÓRICO`: (6) widget `table` con **Récords y taquilla histórica del MCU**.\n"
+        "(5) widget `roster` con **Superhéroes y villanos clave** agrupados (`Vengadores`, `Mutantes / X-Men`, `Cuatro Fantásticos`, `Nueva generación`, `Villanos`).\n"
+        "  * Banda `HISTÓRICO`: (6) widget `table` con **Taquilla y récords históricos del MCU**.\n"
         "  * Banda `GUÍA`: (7) widget `guide` explicando Sagas, Fases, Multiverso y orden para verlas.\n"
         "- Para **Economía, Finanzas, AI, Fotografía, Música, Artistas, Películas, Lectura o cualquier otro tema**:\n"
-        "  * Usa la combinación más inteligente de `releases` (últimos/próximos lanzamientos o eventos), `table` (tablas con columnas reales y cifras), `carousel` (obras/álbumes/modelos/libros agrupados por era o categoría con `group_filter: true`), `roster` (referentes/artistas/marcas/autores filtrables), `spotlights` (líderes actuales e históricos) y `guide` (bases y reglas), siempre separando claramente `ACTUALIDAD`, `CATÁLOGO` (si aplica), `HISTÓRICO` y `GUÍA`.\n\n"
+        "  * Combina `releases` (últimos/próximos lanzamientos o eventos), `table` (tablas con columnas reales y cifras), `carousel` (obras/álbumes/modelos/libros agrupados por era o categoría con `group_filter: true`), `roster` (figuras/artistas/marcas/autores filtrables), `spotlights` (líderes actuales e históricos) y `guide` (bases y reglas), separando claramente `ACTUALIDAD`, `CATÁLOGO` (si aplica), `HISTÓRICO` y `GUÍA`.\n\n"
         "CATÁLOGO EXACTO DE TIPOS DE WIDGET PERMITIDOS EN `sections`:\n"
         "1. `type: \"releases\"` -> `items`: `[{\"slot\": \"Última película\", \"title\": \"...\", \"date\": \"Jul 2025\", \"status\": \"released|upcoming|live\", \"detail\": \"1 línea\"}]`\n"
         "2. `type: \"scoreboard\"` -> `items`: `[{\"tag\": \"J17 · Final\", \"status\": \"final|upcoming|live\", \"left\": \"Equipo A\", \"score\": \"2 - 1\", \"right\": \"Equipo B\", \"note\": \"Dato breve opcional\"}]`\n"
-        "3. `type: \"table\"` -> `columns`: `[\"Col1\", ...]`, `numeric_cols`: `[0, 2, ...]` (índices 0-based de columnas numéricas), `highlight_top`: `0..6`, `rows`: `[[\"...\", \"...\"]]`\n"
-        "4. `type: \"carousel\"` -> `group_filter`: `true|false`, `items`: `[{\"num\": \"01\", \"group\": \"Fase 1\", \"year\": \"2008\", \"title\": \"Iron Man\", \"subtitle\": \"Director · Protagonista\", \"badge\": \"Opcional (ej. Clave)\", \"detail\": \"1-2 líneas\"}]`\n"
-        "5. `type: \"roster\"` -> `items`: `[{\"name\": \"Nombre\", \"group\": \"Categoría/Facción\", \"role\": \"Subtítulo corto\", \"tag\": \"Etiqueta corta\", \"detail\": \"1 línea clave\"}]`\n"
-        "6. `type: \"spotlights\"` -> `items`: `[{\"label\": \"Mejor jugador actual\", \"value\": \"Nombre\", \"meta\": \"Equipo / Dato\", \"detail\": \"Por qué destaca en 1-2 líneas\"}]`\n"
+        "3. `type: \"table\"` -> `columns`: `[\"Col1\", ...]`, `numeric_cols`: `[0, 2, ...]`, `highlight_top`: `0..6`, `rows`: `[[\"...\", \"...\"]]`\n"
+        "4. `type: \"carousel\"` -> `group_filter`: `true|false`, `items`: `[{\"num\": \"01\", \"group\": \"Fase 1\", \"year\": \"2008\", \"title\": \"Iron Man\", \"subtitle\": \"Director · Protagonista\", \"badge\": \"Opcional\", \"detail\": \"1 línea\"}]`\n"
+        "5. `type: \"roster\"` -> `items`: `[{\"name\": \"Nombre\", \"group\": \"Categoría/Facción\", \"role\": \"Subtítulo corto\", \"tag\": \"Etiqueta corta\", \"detail\": \"1 línea\"}]`\n"
+        "6. `type: \"spotlights\"` -> `items`: `[{\"label\": \"Mejor jugador actual\", \"value\": \"Nombre\", \"meta\": \"Equipo / Dato\", \"detail\": \"1-2 líneas\"}]`\n"
         "7. `type: \"guide\"` -> `groups`: `[{\"title\": \"Subtítulo\", \"items\": [{\"term\": \"Concepto\", \"detail\": \"Explicación clara\"}]}]`\n\n"
         "DEVUELVE EXCLUSIVAMENTE UN OBJETO JSON VÁLIDO con esta estructura exacta (en español natural, directo, sin relleno):\n"
         "{\n"
@@ -1199,11 +1481,10 @@ def build_expert_composer_prompt(
         '    {\n'
         '      "id": "slug_unico",\n'
         '      "band": "ACTUALIDAD|CATÁLOGO|HISTÓRICO|GUÍA",\n'
-        '      "nav_label": "Etiqueta corta 1-2 palabras para barra de navegación",\n'
+        '      "nav_label": "Etiqueta corta 1-2 palabras",\n'
         '      "title": "Título del módulo",\n'
         '      "subtitle": "Subtítulo breve de 1 línea",\n'
-        '      "type": "releases|scoreboard|table|carousel|roster|spotlights|guide",\n'
-        '      "...campos propios del type elegido..."\n'
+        '      "type": "releases|scoreboard|table|carousel|roster|spotlights|guide"\n'
         '    }\n'
         '  ],\n'
         '  "vocabulary": [{"term": "Término", "meaning": "Significado práctico"}],\n'
@@ -1234,69 +1515,6 @@ def _parse_json_object(raw: str) -> dict[str, Any]:
         if isinstance(obj, dict):
             return obj
     raise ValueError("No se pudo interpretar el JSON estructurado del briefing.")
-
-
-async def call_gemini_grounded_text(
-    api_key: str,
-    model: str,
-    contents: list[dict[str, Any]],
-    timeout_sec: float = 55.0,
-) -> tuple[str, list[dict[str, str]], str]:
-    """Calls Gemini with live Google Search grounding enabled (text mode, no JSON conflict)."""
-    async def _run(target_model: str, use_search: bool) -> tuple[str, list[dict[str, str]]]:
-        url = f"{GEMINI_BASE}/v1beta/models/{target_model}:generateContent"
-        body: dict[str, Any] = {
-            "contents": contents,
-            "generationConfig": {
-                "thinkingConfig": {"thinkingLevel": "LOW"},
-                "maxOutputTokens": 8192,
-            },
-        }
-        if use_search:
-            body["tools"] = [{"google_search": {}}]
-
-        async with httpx.AsyncClient(timeout=timeout_sec) as client:
-            resp = await client.post(
-                url,
-                headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-                json=body,
-            )
-        if resp.status_code >= 400:
-            raise HTTPException(
-                status_code=resp.status_code if resp.status_code in (400, 401, 403, 404, 429) else 502,
-                detail=extract_gemini_error(resp, f"Error de Gemini API (HTTP {resp.status_code})."),
-            )
-        data = resp.json()
-        candidates = data.get("candidates") or []
-        if not candidates:
-            raise HTTPException(status_code=502, detail="Gemini no devolvió resultados de investigación.")
-        parts = (candidates[0].get("content") or {}).get("parts") or []
-        text = "\n".join(p.get("text", "") for p in parts if p.get("text") and not p.get("thought")).strip()
-        if not text:
-            raise HTTPException(status_code=502, detail="Respuesta vacía de investigación.")
-        return text, _extract_grounding_sources(data)
-
-    # Try primary model with Google Search -> fallback model with Google Search -> primary without search
-    attempts = [(model, True)]
-    if model != FALLBACK_MODEL:
-        attempts.append((FALLBACK_MODEL, True))
-    attempts.append((model, False))
-
-    last_exc: Optional[Exception] = None
-    for target_model, use_search in attempts:
-        try:
-            text, sources = await _run(target_model, use_search)
-            return text, sources, target_model
-        except HTTPException as exc:
-            if exc.status_code in (401, 403, 429):
-                raise
-            last_exc = exc
-        except Exception as exc:
-            last_exc = exc
-
-    if isinstance(last_exc, HTTPException):
-        raise last_exc
-    raise HTTPException(status_code=502, detail="No se pudo consultar la información actualizada.")
 
 
 async def call_gemini_json(
@@ -1339,7 +1557,7 @@ async def call_gemini_json(
         parsed = await _run(model)
         return parsed, model
     except (httpx.TimeoutException, ValueError, HTTPException) as exc:
-        if isinstance(exc, HTTPException) and exc.status_code in (400, 401, 403, 429):
+        if isinstance(exc, HTTPException) and exc.status_code in (400, 401, 403):
             raise
         if model != FALLBACK_MODEL:
             parsed = await _run(FALLBACK_MODEL)
@@ -1361,27 +1579,21 @@ async def run_expert_pipeline(
     model = resolve_model(req.model)
     today_str = _today_es()
 
-    # Stage 1: Live Web Search Grounding
+    # Stage 1: Free Parallel Live Web Fetch (ESPN + Wikipedia + Google News RSS)
     report(
-        18,
+        20,
         "Buscando datos actuales en vivo...",
-        f"Consultando resultados, estrenos y cifras verificadas al {today_str}.",
+        f"Consultando tablas, resultados, estrenos y noticias al {today_str}.",
     )
-    research_prompt = build_expert_research_prompt(req.topic, req.depth, today_str)
-    research_text, sources, _ = await call_gemini_grounded_text(
-        api_key=api_key,
-        model=model,
-        contents=[{"role": "user", "parts": [{"text": research_prompt}]}],
-        timeout_sec=55.0,
-    )
+    live_context, sources = await fetch_live_topic_context(req.topic)
 
-    # Stage 2: Dynamic Polymorphic Dashboard Composition
+    # Stage 2: Single-Call Dynamic Polymorphic Dashboard Composition
     report(
-        60,
+        56,
         "Armando tu dashboard dinámico...",
-        "Estructurando tablas, carruseles, catálogo, histórico y glosario.",
+        "Estructurando tablas, carruseles por fase, catálogo, histórico y glosario.",
     )
-    composer_prompt = build_expert_composer_prompt(req.topic, req.depth, today_str, research_text)
+    composer_prompt = build_expert_composer_prompt(req.topic, req.depth, today_str, live_context)
     briefing, used_model = await call_gemini_json(api_key=api_key, model=model, prompt=composer_prompt)
 
     briefing["as_of"] = briefing.get("as_of") or f"Actualizado al {today_str}"
@@ -1404,7 +1616,7 @@ async def create_expert_job(
     req: ExpertRequest,
     x_gemini_key: Optional[str] = Header(default=None),
 ) -> dict[str, Any]:
-    """Starts an async 2-stage grounded Expert dashboard job with real server-driven progress."""
+    """Starts an async live-grounded Expert dashboard job with real server-driven progress."""
     api_key = resolve_api_key(x_gemini_key)
     prune_jobs()
 
@@ -1414,7 +1626,7 @@ async def create_expert_job(
         "status": "running",
         "progress": 8,
         "stage_title": "Analizando el tema...",
-        "stage_sub": "Preparando búsqueda web en tiempo real y estructura del dashboard.",
+        "stage_sub": "Preparando búsqueda en vivo y estructura del dashboard.",
         "result": None,
         "error": None,
         "created_at": time.time(),
@@ -1480,32 +1692,36 @@ async def expert_followup_chat(
     model = resolve_model(req.model)
     today_str = _today_es()
 
-    contents: list[dict[str, Any]] = [
-        {
-            "role": "user",
-            "parts": [
-                {
-                    "text": (
-                        f"HOY ES {today_str}. Eres EXPERT, un asesor conversacional con acceso a búsqueda en vivo sobre '{req.topic.strip()}'. "
-                        "Usa Google Search cuando te pregunten fechas, resultados, tablas, próximos estrenos o datos actuales. "
-                        "Responde en español claro, directo, elegante y fácil de escanear en celular (sin saludos ni relleno)."
-                    )
-                }
-            ],
-        }
-    ]
+    # Quick free live news context for follow-up questions
+    live_snippet = ""
+    try:
+        async with httpx.AsyncClient(
+            timeout=6.0,
+            headers={"User-Agent": "AppsBySR-Expert/2.0"},
+            follow_redirects=True,
+        ) as client:
+            news_txt, _ = await _fetch_google_news_rss(client, f"{req.topic.strip()} {req.question.strip()}", limit=6)
+            live_snippet = news_txt[:4000]
+    except Exception:
+        pass
+
+    sys_prompt = (
+        f"HOY ES {today_str}. Eres EXPERT, un asesor conversacional sobre '{req.topic.strip()}'. "
+        "Responde en español claro, directo, elegante y fácil de escanear en celular (sin saludos ni relleno). "
+        "Da fechas, resultados y nombres reales."
+    )
+    if live_snippet:
+        sys_prompt += f"\n\nTITULARES RECIENTES EN VIVO:\n{live_snippet}"
+
+    contents: list[dict[str, Any]] = [{"role": "user", "parts": [{"text": sys_prompt}]}]
 
     for turn in req.history[-10:]:
         contents.append({"role": turn.role, "parts": [{"text": turn.text}]})
 
     contents.append({"role": "user", "parts": [{"text": req.question.strip()}]})
 
-    answer, sources, _ = await call_gemini_grounded_text(
-        api_key=api_key,
-        model=model,
-        contents=contents,
-        timeout_sec=45.0,
-    )
-    return {"ok": True, "answer": answer, "sources": sources}
+    answer, _ = await call_gemini_generate(api_key=api_key, model=model, contents=contents)
+    return {"ok": True, "answer": answer}
+
 
 
