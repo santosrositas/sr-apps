@@ -1869,7 +1869,7 @@ def build_expert_composer_prompt(
     context_block = (
         "USA PRIORITARIAMENTE ESTOS DATOS REALES RECIÉN OBTENIDOS EN VIVO (NO contradigas posiciones, marcadores, fechas ni listas reales de aquí; NUNCA recicles fechas retrasadas ni tablas de años pasados):\n"
         "--- INICIO DE DATOS EN VIVO ---\n"
-        f"{live_context[:34000]}\n"
+        f"{live_context[:24000]}\n"
         "--- FIN DE DATOS EN VIVO ---\n\n"
         if live_context.strip()
         else ""
@@ -1885,6 +1885,7 @@ def build_expert_composer_prompt(
         f"TEMA: {topic.strip()}\n"
         f"{depth_note}\n\n"
         f"{context_block}"
+        "REGLA DE CONCISIÓN: Cada campo `detail` debe ser de 1 frase corta (máximo 14 palabras) para que el dashboard sea ultra-escaneable y el JSON sea ágil y perfecto.\n\n"
         "DISEÑA UN DASHBOARD DINÁMICO ADAPTADO AL TEMA usando el catálogo de widgets (`sections`). "
         "Incluye siempre lo OBVIO e INDISPENSABLE para este tema, totalmente actualizado a hoy:\n"
         "- Para **Fútbol Mexicano / Liga MX / ligas deportivas**:\n"
@@ -1905,14 +1906,13 @@ def build_expert_composer_prompt(
         "  * Banda `GUÍA`: (7) widget `guide` explicando Sagas, Fases, Multiverso y orden para verlas.\n"
         "- Para **Economía, Finanzas, AI, Fotografía, Música, Artistas, Películas, Lectura o cualquier otro tema**:\n"
         "  * Combina `releases` (últimos/próximos lanzamientos o eventos), `table` (tablas con columnas reales y cifras), `carousel` (obras/álbumes/modelos/libros agrupados por era o categoría con `group_filter: true`), `roster` (12-18 figuras/artistas/marcas/autores filtrables), `spotlights` (líderes actuales e históricos) y `guide` (bases y reglas), separando claramente `ACTUALIDAD`, `CATÁLOGO` (si aplica), `HISTÓRICO` y `GUÍA`.\n\n"
-        "CAMPO DE IMAGEN OPCIONAL (`image_query`): En ítems de `releases`, `carousel`, `roster` y `spotlights`, añade `\"image_query\"` con el título exacto en inglés de su artículo en Wikipedia para cargar su póster, logo o foto real (ej. `\"Iron Man (2008 film)\"`, `\"Spider-Man: Brand New Day\"`, `\"Avengers: Doomsday\"`, `\"Doctor Doom\"`, `\"Leica M6\"`, `\"Salomón Rondón\"`).\n\n"
         "CATÁLOGO EXACTO DE TIPOS DE WIDGET PERMITIDOS EN `sections`:\n"
-        "1. `type: \"releases\"` -> `items`: `[{\"slot\": \"Última película\", \"title\": \"...\", \"date\": \"31 Jul 2026\", \"status\": \"released|upcoming|live\", \"detail\": \"1 línea\", \"image_query\": \"Exact Wiki Title\"}]`\n"
+        "1. `type: \"releases\"` -> `items`: `[{\"slot\": \"Última película\", \"title\": \"...\", \"date\": \"31 Jul 2026\", \"status\": \"released|upcoming|live\", \"detail\": \"1 frase corta\"}]`\n"
         "2. `type: \"scoreboard\"` -> `items`: `[{\"tag\": \"Cuartos · Final\", \"status\": \"final|upcoming|live\", \"left\": \"Equipo A\", \"score\": \"2 - 1\", \"right\": \"Equipo B\", \"note\": \"Dato breve opcional\"}]`\n"
         "3. `type: \"table\"` -> `columns`: `[\"Col1\", ...]`, `numeric_cols`: `[0, 2, ...]`, `highlight_top`: `0..6`, `rows`: `[[\"...\", \"...\"]]`\n"
-        "4. `type: \"carousel\"` -> `group_filter`: `true|false`, `items`: `[{\"num\": \"01\", \"group\": \"Fase 1\", \"year\": \"2008\", \"title\": \"Iron Man\", \"subtitle\": \"Director · Protagonista\", \"badge\": \"Opcional\", \"detail\": \"1 línea\", \"image_query\": \"Iron Man (2008 film)\"}]`\n"
-        "5. `type: \"roster\"` -> `items`: `[{\"name\": \"Nombre\", \"group\": \"Categoría/Facción\", \"role\": \"Subtítulo corto\", \"tag\": \"Etiqueta corta\", \"detail\": \"1 línea\", \"image_query\": \"Exact Wiki Title\"}]`\n"
-        "6. `type: \"spotlights\"` -> `items`: `[{\"label\": \"Mejor jugador actual\", \"value\": \"Nombre\", \"meta\": \"Equipo / Dato\", \"detail\": \"1-2 líneas\", \"image_query\": \"Exact Wiki Title\"}]`\n"
+        "4. `type: \"carousel\"` -> `group_filter`: `true|false`, `items`: `[{\"num\": \"01\", \"group\": \"Fase 1\", \"year\": \"2008\", \"title\": \"Iron Man\", \"subtitle\": \"Director · Protagonista\", \"badge\": \"Opcional\", \"detail\": \"1 frase corta\"}]`\n"
+        "5. `type: \"roster\"` -> `items`: `[{\"name\": \"Nombre\", \"group\": \"Categoría/Facción\", \"role\": \"Subtítulo corto\", \"tag\": \"Etiqueta corta\", \"detail\": \"1 frase corta\"}]`\n"
+        "6. `type: \"spotlights\"` -> `items`: `[{\"label\": \"Mejor jugador actual\", \"value\": \"Nombre\", \"meta\": \"Equipo / Dato\", \"detail\": \"1 frase corta\"}]`\n"
         "7. `type: \"guide\"` -> `groups`: `[{\"title\": \"Subtítulo\", \"items\": [{\"term\": \"Concepto\", \"detail\": \"Explicación clara\"}]}]`\n\n"
         "DEVUELVE EXCLUSIVAMENTE UN OBJETO JSON VÁLIDO con esta estructura exacta (en español natural, directo, sin relleno):\n"
         "{\n"
@@ -1976,11 +1976,11 @@ async def call_gemini_json(
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
             "generationConfig": {
                 "responseMimeType": "application/json",
-                "maxOutputTokens": 32768,
+                "maxOutputTokens": 20480,
                 "thinkingConfig": {"thinkingLevel": "LOW"},
             },
         }
-        async with httpx.AsyncClient(timeout=75.0) as client:
+        async with httpx.AsyncClient(timeout=90.0) as client:
             resp = await client.post(
                 url,
                 headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
