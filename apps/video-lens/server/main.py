@@ -1150,7 +1150,6 @@ def _detect_espn_league(topic: str) -> Optional[tuple[str, str, str]]:
 
 
 async def _fetch_espn_sports(
-    client: httpx.AsyncClient,
     sport: str,
     league: str,
     label: str,
@@ -1167,20 +1166,26 @@ async def _fetch_espn_sports(
     scoreboard_url = f"https://site.api.espn.com/apis/site/v2/sports/{sport}/{league}/scoreboard?dates={start_dt}-{end_dt}"
     news_url = f"https://site.api.espn.com/apis/site/v2/sports/{sport}/{league}/news"
 
-    resps = await asyncio.gather(
-        client.get(standings_url),
-        client.get(scoreboard_url),
-        client.get(news_url),
-        return_exceptions=True,
-    )
+    async with httpx.AsyncClient(
+        timeout=12.0,
+        headers={"User-Agent": BROWSER_UA, "Accept": "application/json"},
+        follow_redirects=True,
+    ) as client:
+        resps = await asyncio.gather(
+            client.get(standings_url),
+            client.get(scoreboard_url),
+            client.get(news_url),
+            return_exceptions=True,
+        )
 
     # 1. Standings
     if isinstance(resps[0], httpx.Response) and resps[0].status_code == 200:
         try:
             sd = resps[0].json()
             season_name = sd.get("name") or label
-            parts.append(f"\n[TABLA GENERAL ACTUAL — {season_name}]")
+            parts.append(f"\n[TABLA GENERAL EN VIVO — {season_name}]")
             groups = sd.get("children") or ([sd] if sd.get("standings") else [])
+            added_rows = 0
             for grp in groups[:3]:
                 gname = grp.get("name") or ""
                 entries = (grp.get("standings") or {}).get("entries") or []
@@ -1192,6 +1197,7 @@ async def _fetch_espn_sports(
                     team = (entry.get("team") or {}).get("displayName") or "?"
                     st = {s.get("name"): s.get("displayValue") for s in (entry.get("stats") or [])}
                     rank = st.get("rank") or str(idx)
+                    added_rows += 1
                     if sport == "soccer":
                         parts.append(
                             f"{rank}. {team} | PJ:{st.get('gamesPlayed','-')} G:{st.get('wins','-')} "
@@ -1201,7 +1207,8 @@ async def _fetch_espn_sports(
                         parts.append(
                             f"{rank}. {team} | W:{st.get('wins','-')} L:{st.get('losses','-')} PCT:{st.get('winPercent', st.get('points','-'))}"
                         )
-            sources.append({"title": f"ESPN · {label} Tabla", "url": "https://www.espn.com.mx/"})
+            if added_rows > 0:
+                sources.append({"title": f"ESPN · {label} En Vivo", "url": "https://www.espn.com.mx/"})
         except Exception:
             pass
 
@@ -1279,7 +1286,8 @@ async def _fetch_wiki_page_parsed(
     client: httpx.AsyncClient,
     lang: str,
     title: str,
-    max_chars: int = 11000,
+    max_chars: int = 14000,
+    tail_chars: int = 0,
 ) -> tuple[str, Optional[dict[str, str]]]:
     api = f"https://{lang}.wikipedia.org/w/api.php"
     try:
@@ -1302,7 +1310,11 @@ async def _fetch_wiki_page_parsed(
             return "", None
         parser = _WikiTableTextParser()
         parser.feed(html_body)
-        text = parser.get_text()[:max_chars]
+        full_text = parser.get_text()
+        if tail_chars > 0 and len(full_text) > max_chars + tail_chars:
+            text = full_text[:max_chars] + "\n...\n" + full_text[-tail_chars:]
+        else:
+            text = full_text[:max_chars]
         page_title = parsed.get("title") or title
         url = f"https://{lang}.wikipedia.org/wiki/{quote_plus(page_title.replace(' ', '_'))}"
         return f"=== WIKIPEDIA ({lang.upper()}): {page_title} ===\n{text}", {
@@ -1318,19 +1330,25 @@ async def _fetch_wikipedia_context(
     topic: str,
 ) -> tuple[str, list[dict[str, str]]]:
     t_low = topic.strip().lower()
+    t_norm = (
+        t_low.replace("á", "a").replace("é", "e").replace("í", "i")
+        .replace("ó", "o").replace("ú", "u")
+    )
+    tz_mx = timezone(timedelta(hours=-6))
+    now = datetime.now(tz_mx)
     tasks: list[Any] = []
 
-    # Smart domain-specific structured catalog pages (preserves full Phase 1-6 film & series tables!)
-    if any(k in t_low for k in ("mcu", "marvel", "ucm", "avengers", "vengadores")):
-        tasks.append(_fetch_wiki_page_parsed(client, "en", "List of Marvel Cinematic Universe films", 12000))
-        tasks.append(_fetch_wiki_page_parsed(client, "en", "List of Marvel Cinematic Universe television series", 7000))
-    elif any(k in t_low for k in ("star wars", "guerra de las galaxias")):
-        tasks.append(_fetch_wiki_page_parsed(client, "en", "List of Star Wars films", 9000))
-        tasks.append(_fetch_wiki_page_parsed(client, "en", "List of Star Wars television series", 6000))
-    elif any(k in t_low for k in ("liga mx", "futbol mexicano", "fútbol mexicano")):
-        tasks.append(_fetch_wiki_page_parsed(client, "es", "Primera División de México", 9000))
+    if any(k in t_norm for k in ("mcu", "marvel", "ucm", "avengers", "vengadores")):
+        tasks.append(_fetch_wiki_page_parsed(client, "en", "List of Marvel Cinematic Universe films", 16000))
+        tasks.append(_fetch_wiki_page_parsed(client, "en", "List of Marvel Cinematic Universe television series", 10000, tail_chars=4000))
+    elif any(k in t_norm for k in ("star wars", "guerra de las galaxias")):
+        tasks.append(_fetch_wiki_page_parsed(client, "en", "List of Star Wars films", 10000))
+        tasks.append(_fetch_wiki_page_parsed(client, "en", "List of Star Wars television series", 7000))
+    elif any(k in t_norm for k in ("liga mx", "futbol mexicano", "futbol de mexico", "clausura", "apertura")):
+        torneo = f"Torneo Apertura {now.year} (México)" if now.month >= 7 else f"Torneo Clausura {now.year} (México)"
+        tasks.append(_fetch_wiki_page_parsed(client, "es", torneo, 15000))
+        tasks.append(_fetch_wiki_page_parsed(client, "es", "Primera División de México", 6500))
     else:
-        # Generic ES + EN Wikipedia search -> fetch top matching article
         async def _search_and_fetch(lang: str, limit_chars: int) -> tuple[str, Optional[dict[str, str]]]:
             try:
                 sr = await client.get(
@@ -1373,15 +1391,22 @@ async def fetch_live_topic_context(topic: str) -> tuple[str, list[dict[str, str]
         "Accept": "application/json, application/xml, text/xml, */*",
     }
     espn_match = _detect_espn_league(topic)
+    t_norm = topic.strip().lower().replace("á", "a").replace("é", "e").replace("í", "i").replace("ó", "o").replace("ú", "u")
 
     async with httpx.AsyncClient(timeout=12.0, headers=headers, follow_redirects=True) as client:
         tasks: list[Any] = [
             _fetch_google_news_rss(client, topic.strip(), limit=12),
             _fetch_wikipedia_context(client, topic.strip()),
         ]
+        # Domain-specific extra live news query for razor-sharp current details
+        if any(k in t_norm for k in ("mcu", "marvel", "ucm")):
+            tasks.append(_fetch_google_news_rss(client, "Marvel Disney Plus series peliculas estrenos", limit=8))
+        elif any(k in t_norm for k in ("liga mx", "futbol mexicano")):
+            tasks.append(_fetch_google_news_rss(client, "Liga MX tabla general tabla de goleo liguilla", limit=8))
+
         if espn_match:
             sport, league, label = espn_match
-            tasks.insert(0, _fetch_espn_sports(client, sport, league, label))
+            tasks.insert(0, _fetch_espn_sports(sport, league, label))
 
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
@@ -1418,17 +1443,17 @@ def build_expert_composer_prompt(
             "8 términos en vocabulary, 3-4 icebreakers, 4 smart_questions, 3 classic_debates, 3 avoid_saying."
         ),
         "deep": (
-            "Nivel A FONDO (dashboard ejecutivo completo): 4-6 pulse_cards de alto impacto, 6-8 sections ricas y variadas "
-            "(mezclando releases/scoreboard, tablas completas, carruseles filtrables por fase/era, directorio/roster de personajes o equipos, "
+            "Nivel A FONDO (dashboard ejecutivo completo): 4-6 pulse_cards de alto impacto, 7-8 sections ricas y variadas "
+            "(mezclando releases/scoreboard, tablas completas, carruseles filtrables por fase/era, directorio/roster amplio de 14-18 elementos, "
             "spotlights de mejores actuales, sección HISTÓRICA dedicada y guía de bases/reglas), "
             "10 términos en vocabulary, 4 icebreakers, 5 smart_questions, 4 classic_debates y 4 avoid_saying."
         ),
     }.get(depth, "")
 
     context_block = (
-        "USA PRIORITARIAMENTE ESTOS DATOS REALES RECIÉN OBTENIDOS EN VIVO (NO contradigas posiciones, marcadores, fechas ni listas reales de aquí):\n"
+        "USA PRIORITARIAMENTE ESTOS DATOS REALES RECIÉN OBTENIDOS EN VIVO (NO contradigas posiciones, marcadores, fechas ni listas reales de aquí; NUNCA recicles tablas de torneos de años pasados):\n"
         "--- INICIO DE DATOS EN VIVO ---\n"
-        f"{live_context[:26000]}\n"
+        f"{live_context[:32000]}\n"
         "--- FIN DE DATOS EN VIVO ---\n\n"
         if live_context.strip()
         else ""
@@ -1437,31 +1462,34 @@ def build_expert_composer_prompt(
     return (
         f"Eres el arquitecto de datos de EXPERT, un dashboard interactivo de nivel editorial (estilo Apple Sports × Bloomberg). "
         f"HOY ES {today_str}.\n\n"
+        f"REGLA TEMPORAL ESTRICTA: HOY ES {today_str}. Cualquier película, serie, partido o evento con fecha ANTERIOR a {today_str} "
+        "YA OCURRIÓ / YA SE ESTRENÓ (status `released` o `final`, NUNCA `upcoming` ni 'Próxima'). "
+        f"SOLO eventos con fecha POSTERIOR a {today_str} son `upcoming` ('Próxima película', 'Próxima serie', 'Próximo partido').\n\n"
         f"TEMA: {topic.strip()}\n"
         f"{depth_note}\n\n"
         f"{context_block}"
         "DISEÑA UN DASHBOARD DINÁMICO ADAPTADO AL TEMA usando el catálogo de widgets (`sections`). "
         "Incluye siempre lo OBVIO e INDISPENSABLE para este tema, totalmente actualizado a hoy:\n"
         "- Para **Fútbol Mexicano / Liga MX / ligas deportivas**:\n"
-        "  * `pulse_cards`: Torneo actual (`live`), Líder actual, Campeón vigente, Líder de goleo actual, Mejor jugador actual.\n"
-        "  * Banda `ACTUALIDAD`: (1) widget `table` con la **Tabla General** completa extraída de los datos en vivo (`[\"#\", \"Equipo\", \"PJ\", \"G\", \"E\", \"P\", \"Pts\"]`, los 18 equipos si es Liga MX, `highlight_top: 6`), "
-        "(2) widget `scoreboard` con **Últimos resultados** reales (usando los marcadores en vivo), (3) widget `table` con **Goleadores actuales**, "
-        "(4) widget `spotlights` con **Mejor jugador actual, Mejor equipo actual y Mejor DT**, (5) widget `roster` con los **18 equipos de la Liga MX** agrupados (`Los 4 Grandes`, `Regios`, `Históricos`, `Otros`).\n"
+        "  * `pulse_cards`: Torneo actual (`live`), Líder actual, Campeón vigente, Líder de goleo actual, Mejor jugador actual, Mejor equipo actual.\n"
+        "  * Banda `ACTUALIDAD`: (1) widget `table` con la **Tabla General ACTUAL** completa extraída de los datos en vivo (`[\"#\", \"Equipo\", \"PJ\", \"G\", \"E\", \"P\", \"Pts\"]`, los 18 equipos en Liga MX, `highlight_top: 6`), "
+        "(2) widget `scoreboard` con **Últimos resultados** reales (usando los marcadores en vivo), (3) widget `table` con **Tabla de Goleo Actual** (`[\"#\", \"Jugador\", \"Equipo\", \"Goles\"]`), "
+        "(4) widget `spotlights` con **Mejor jugador actual, Mejor equipo actual y Mejor DT actual**, (5) widget `roster` con **TODOS LOS 18 EQUIPOS de la Liga MX** agrupados (`Los 4 Grandes`, `Regios`, `Históricos`, `Otros`).\n"
         "  * Banda `HISTÓRICO`: (6) widget `table` con **Más títulos en la historia**, (7) widget `spotlights` con **Leyendas, máximos goleadores y clásicos históricos**.\n"
         "  * Banda `GUÍA`: (8) widget `guide` con formato (Liguilla, Play-In, posiciones y reglas).\n"
         "- Para **Marvel MCU / universos cinematográficos / sagas**:\n"
-        "  * `pulse_cards`: Última película (`released`), Última serie (`released`), Próxima película (`upcoming`), Próxima serie (`upcoming`), Saga actual (`live`), Películas totales.\n"
-        "  * Banda `ACTUALIDAD`: (1) widget `releases` con **Últimos y próximos estrenos** (Última película, Última serie, Próxima película, Próxima serie y próximos eventos clave con fechas exactas), "
+        "  * `pulse_cards`: Última película (`released`), Última serie (`released`), Próxima película (`upcoming`), Próxima serie (`upcoming`), Saga actual (`live`), Total de películas.\n"
+        "  * Banda `ACTUALIDAD`: (1) widget `releases` con **Últimos y próximos estrenos** incluyendo obligatoriamente 4+ tarjetas: `Última película`, `Última serie`, `Próxima película`, `Próxima serie` + siguientes grandes estrenos con fechas exactas verificadas respecto a hoy, "
         "(2) widget `spotlights` con el **Estado actual del MCU**.\n"
-        "  * Banda `CATÁLOGO`: (3) widget `carousel` con `group_filter: true` que incluya **TODAS LAS PELÍCULAS DEL MCU** en orden cronológico extraídas de los datos de Wikipedia, separadas por `group` (`\"Fase 1\"`, `\"Fase 2\"`, `\"Fase 3\"`, `\"Fase 4\"`, `\"Fase 5\"`, `\"Fase 6\"` — ¡incluye TODAS las películas, no solo 5 o 6!), "
-        "(4) widget `carousel` con **Series clave de Disney+** separadas por fase, "
-        "(5) widget `roster` con **Superhéroes y villanos clave** agrupados (`Vengadores`, `Mutantes / X-Men`, `Cuatro Fantásticos`, `Nueva generación`, `Villanos`).\n"
+        "  * Banda `CATÁLOGO`: (3) widget `carousel` con `group_filter: true` que incluya **TODAS LAS PELÍCULAS DEL MCU** en orden cronológico extraídas de los datos de Wikipedia, separadas por `group` (`\"Fase 1\"`, `\"Fase 2\"`, `\"Fase 3\"`, `\"Fase 4\"`, `\"Fase 5\"`, `\"Fase 6\"` — ¡incluye TODAS las películas, 35+!), "
+        "(4) widget `carousel` con **Series de Disney+** separadas por fase (`Fase 4`, `Fase 5`, `Fase 6`), "
+        "(5) widget `roster` con **16 a 18 Superhéroes y villanos clave** agrupados (`Vengadores`, `Mutantes / X-Men`, `Cuatro Fantásticos`, `Nueva generación`, `Villanos`).\n"
         "  * Banda `HISTÓRICO`: (6) widget `table` con **Taquilla y récords históricos del MCU**.\n"
         "  * Banda `GUÍA`: (7) widget `guide` explicando Sagas, Fases, Multiverso y orden para verlas.\n"
         "- Para **Economía, Finanzas, AI, Fotografía, Música, Artistas, Películas, Lectura o cualquier otro tema**:\n"
-        "  * Combina `releases` (últimos/próximos lanzamientos o eventos), `table` (tablas con columnas reales y cifras), `carousel` (obras/álbumes/modelos/libros agrupados por era o categoría con `group_filter: true`), `roster` (figuras/artistas/marcas/autores filtrables), `spotlights` (líderes actuales e históricos) y `guide` (bases y reglas), separando claramente `ACTUALIDAD`, `CATÁLOGO` (si aplica), `HISTÓRICO` y `GUÍA`.\n\n"
+        "  * Combina `releases` (últimos/próximos lanzamientos o eventos), `table` (tablas con columnas reales y cifras), `carousel` (obras/álbumes/modelos/libros agrupados por era o categoría con `group_filter: true`), `roster` (12-18 figuras/artistas/marcas/autores filtrables), `spotlights` (líderes actuales e históricos) y `guide` (bases y reglas), separando claramente `ACTUALIDAD`, `CATÁLOGO` (si aplica), `HISTÓRICO` y `GUÍA`.\n\n"
         "CATÁLOGO EXACTO DE TIPOS DE WIDGET PERMITIDOS EN `sections`:\n"
-        "1. `type: \"releases\"` -> `items`: `[{\"slot\": \"Última película\", \"title\": \"...\", \"date\": \"Jul 2025\", \"status\": \"released|upcoming|live\", \"detail\": \"1 línea\"}]`\n"
+        "1. `type: \"releases\"` -> `items`: `[{\"slot\": \"Última película\", \"title\": \"...\", \"date\": \"Jul 2026\", \"status\": \"released|upcoming|live\", \"detail\": \"1 línea\"}]`\n"
         "2. `type: \"scoreboard\"` -> `items`: `[{\"tag\": \"J17 · Final\", \"status\": \"final|upcoming|live\", \"left\": \"Equipo A\", \"score\": \"2 - 1\", \"right\": \"Equipo B\", \"note\": \"Dato breve opcional\"}]`\n"
         "3. `type: \"table\"` -> `columns`: `[\"Col1\", ...]`, `numeric_cols`: `[0, 2, ...]`, `highlight_top`: `0..6`, `rows`: `[[\"...\", \"...\"]]`\n"
         "4. `type: \"carousel\"` -> `group_filter`: `true|false`, `items`: `[{\"num\": \"01\", \"group\": \"Fase 1\", \"year\": \"2008\", \"title\": \"Iron Man\", \"subtitle\": \"Director · Protagonista\", \"badge\": \"Opcional\", \"detail\": \"1 línea\"}]`\n"
