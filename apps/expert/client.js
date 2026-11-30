@@ -8,7 +8,7 @@
 
   const API_BASE = 'https://apps-video-lens-api.onrender.com';
   const DEFAULT_MODEL = 'gemini-3.6-flash';
-  const HISTORY_KEY = 'sr_expert_history_v2';
+  const HISTORY_KEY = 'sr_expert_history_v3';
   const DEPTH_KEY = 'sr_expert_depth_v1';
   const RING_CIRCUMFERENCE = 2 * Math.PI * 52; // r=52 => 326.73
 
@@ -65,6 +65,7 @@
       dashDepthTag: document.getElementById('dashDepthTag'),
       dashTitle: document.getElementById('dashTitle'),
       dashPitch: document.getElementById('dashPitch'),
+      dashHeroVisual: document.getElementById('dashHeroVisual'),
       dashPulseGrid: document.getElementById('dashPulseGrid'),
       copyDossierBtn: document.getElementById('copyDossierBtn'),
       shareDossierBtn: document.getElementById('shareDossierBtn'),
@@ -337,25 +338,34 @@
     }
 
     // -----------------------------------------------------------------------
-    // Polymorphic Widget Renderers
+    // Polymorphic Widget Renderers (with Posters, Club Crests & Portraits)
     // -----------------------------------------------------------------------
     function renderReleasesWidget(sec) {
       const items = Array.isArray(sec.items) ? sec.items : [];
       return `
         <div class="releases-grid">
           ${items
-            .map(
-              (it) => `
-              <article class="release-card ${statusClass(it.status)}">
-                <div class="release-top">
-                  <span class="release-slot">${esc(it.slot || 'Estreno')}</span>
-                  ${it.date ? `<span class="release-date">${esc(it.date)}</span>` : ''}
-                </div>
-                <h4 class="release-title">${esc(it.title)}</h4>
-                ${it.detail ? `<p class="release-detail">${esc(it.detail)}</p>` : ''}
-              </article>
-            `
-            )
+            .map((it) => {
+              const hasImg = Boolean(it.image);
+              const fitCls = it.image_fit === 'contain' ? 'fit-contain' : '';
+              return `
+                <article class="release-card ${statusClass(it.status)} ${hasImg ? 'has-poster' : ''}">
+                  ${
+                    hasImg
+                      ? `<div class="release-poster ${fitCls}"><img src="${esc(it.image)}" alt="${esc(it.title)}" loading="lazy" referrerpolicy="no-referrer" /></div>`
+                      : ''
+                  }
+                  <div class="release-body">
+                    <div class="release-top">
+                      <span class="release-slot">${esc(it.slot || 'Estreno')}</span>
+                      ${it.date ? `<span class="release-date">${esc(it.date)}</span>` : ''}
+                    </div>
+                    <h4 class="release-title">${esc(it.title)}</h4>
+                    ${it.detail ? `<p class="release-detail">${esc(it.detail)}</p>` : ''}
+                  </div>
+                </article>
+              `;
+            })
             .join('')}
         </div>
       `;
@@ -374,9 +384,15 @@
                   <span class="score-badge ${statusClass(it.status)}">${scoreStatusLabel(it.status)}</span>
                 </div>
                 <div class="score-match">
-                  <span class="score-team">${esc(it.left)}</span>
+                  <span class="score-side">
+                    ${it.left_logo ? `<img class="score-crest" src="${esc(it.left_logo)}" alt="" loading="lazy" referrerpolicy="no-referrer" />` : ''}
+                    <span class="score-team">${esc(it.left)}</span>
+                  </span>
                   <span class="score-pill">${esc(it.score || 'vs')}</span>
-                  <span class="score-team right">${esc(it.right)}</span>
+                  <span class="score-side right">
+                    <span class="score-team right">${esc(it.right)}</span>
+                    ${it.right_logo ? `<img class="score-crest" src="${esc(it.right_logo)}" alt="" loading="lazy" referrerpolicy="no-referrer" />` : ''}
+                  </span>
                 </div>
                 ${it.note ? `<p class="score-note">${esc(it.note)}</p>` : ''}
               </article>
@@ -390,9 +406,11 @@
     function renderTableWidget(sec) {
       const cols = Array.isArray(sec.columns) ? sec.columns : [];
       const rows = Array.isArray(sec.rows) ? sec.rows : [];
+      const rowImages = Array.isArray(sec.row_images) ? sec.row_images : [];
+      const isLogoFit = sec.row_image_fit === 'contain';
       const numSet = new Set(Array.isArray(sec.numeric_cols) ? sec.numeric_cols : []);
       const highlightTop = Number(sec.highlight_top || 0);
-      const isRankFirst = cols.length > 0 && /^#|^pos/i.test(String(cols[0]).trim());
+      const isRankFirst = cols.length > 0 && /^#|^pos|^rank/i.test(String(cols[0]).trim());
       const lastColIdx = cols.length - 1;
 
       return `
@@ -416,6 +434,7 @@
                         : rIdx < highlightTop
                         ? 'top-zone'
                         : '';
+                    const thumbUrl = rowImages[rIdx] || '';
                     return `
                       <tr class="${trClass}">
                         ${cells
@@ -433,6 +452,10 @@
                             ]
                               .filter(Boolean)
                               .join(' ');
+                            if (isPrimary && thumbUrl) {
+                              const imgCls = isLogoFit ? 'tbl-thumb' : 'tbl-thumb poster';
+                              return `<td class="${cls}"><span class="tbl-entity"><img class="${imgCls}" src="${esc(thumbUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer" /><span>${esc(val)}</span></span></td>`;
+                            }
                             return `<td class="${cls}">${esc(val)}</td>`;
                           })
                           .join('')}
@@ -476,9 +499,14 @@
               .map((it, i) => {
                 const pCls = groups.length ? groupColorClass(it.group, groups) : 'p-2';
                 const num = it.num || String(i + 1).padStart(2, '0');
+                const thumbCls = it.image_fit === 'contain' ? 'catalog-list-thumb fit-contain' : 'catalog-list-thumb';
                 return `
                   <div class="catalog-list-row ${pCls}">
-                    <span class="cat-num">#${esc(num)}</span>
+                    ${
+                      it.image
+                        ? `<img class="${thumbCls}" src="${esc(it.image)}" alt="${esc(it.title)}" loading="lazy" referrerpolicy="no-referrer" />`
+                        : `<span class="cat-num">#${esc(num)}</span>`
+                    }
                     <div class="catalog-list-main">
                       <div class="catalog-list-title">${esc(it.title)}</div>
                       <div class="catalog-list-sub">${esc([it.group, it.subtitle, it.detail].filter(Boolean).join(' · '))}</div>
@@ -499,6 +527,30 @@
             .map((it, i) => {
               const pCls = groups.length ? groupColorClass(it.group, groups) : 'p-2';
               const num = it.num || String(i + 1).padStart(2, '0');
+              const fitCls = it.image_fit === 'contain' ? 'fit-contain' : '';
+
+              if (it.image) {
+                return `
+                  <article class="catalog-card has-poster ${pCls}">
+                    <div class="cat-poster-wrap ${fitCls}">
+                      <img class="cat-poster-img" src="${esc(it.image)}" alt="${esc(it.title)}" loading="lazy" referrerpolicy="no-referrer" />
+                      <div class="cat-poster-overlay">
+                        <span class="cat-poster-pill">#${esc(num)}${it.group ? ` · ${esc(it.group)}` : ''}</span>
+                        ${it.year ? `<span class="cat-poster-pill">${esc(it.year)}</span>` : ''}
+                      </div>
+                    </div>
+                    <div class="cat-card-body">
+                      <div>
+                        <h4 class="cat-title">${esc(it.title)}</h4>
+                        ${it.subtitle ? `<p class="cat-sub">${esc(it.subtitle)}</p>` : ''}
+                      </div>
+                      ${it.detail ? `<p class="cat-detail">${esc(it.detail)}</p>` : ''}
+                      ${it.badge ? `<span class="cat-badge">${esc(it.badge)}</span>` : ''}
+                    </div>
+                  </article>
+                `;
+              }
+
               return `
                 <article class="catalog-card ${pCls}">
                   <div>
@@ -549,9 +601,19 @@
           ${filtered
             .map((it) => {
               const pCls = groups.length ? groupColorClass(it.group, groups) : 'p-2';
+              const fitCls = it.image_fit === 'contain' ? 'fit-contain' : '';
               return `
                 <article class="roster-card ${pCls}">
-                  <span class="roster-avatar" aria-hidden="true">${esc(initials(it.name))}</span>
+                  ${
+                    it.image
+                      ? `
+                        <span class="roster-media ${fitCls}">
+                          <span class="roster-fallback" aria-hidden="true">${esc(initials(it.name))}</span>
+                          <img class="roster-photo" src="${esc(it.image)}" alt="${esc(it.name)}" loading="lazy" referrerpolicy="no-referrer" />
+                        </span>
+                      `
+                      : `<span class="roster-avatar" aria-hidden="true">${esc(initials(it.name))}</span>`
+                  }
                   <div class="roster-body">
                     <div class="roster-head">
                       <span class="roster-name">${esc(it.name)}</span>
@@ -573,18 +635,24 @@
       return `
         <div class="spotlights-grid">
           ${items
-            .map(
-              (it) => `
-              <article class="spot-card">
-                <div class="spot-top">
-                  <span class="spot-label">${esc(it.label)}</span>
-                  ${it.meta ? `<span class="spot-meta">${esc(it.meta)}</span>` : ''}
-                </div>
-                <div class="spot-value">${esc(it.value)}</div>
-                ${it.detail ? `<p class="spot-detail">${esc(it.detail)}</p>` : ''}
-              </article>
-            `
-            )
+            .map((it) => {
+              const thumbCls = it.image_fit === 'contain' ? 'spot-thumb fit-contain' : 'spot-thumb';
+              return `
+                <article class="spot-card">
+                  <div class="spot-head-row">
+                    ${it.image ? `<img class="${thumbCls}" src="${esc(it.image)}" alt="${esc(it.value)}" loading="lazy" referrerpolicy="no-referrer" />` : ''}
+                    <div class="spot-head-copy">
+                      <div class="spot-top">
+                        <span class="spot-label">${esc(it.label)}</span>
+                        ${it.meta ? `<span class="spot-meta">${esc(it.meta)}</span>` : ''}
+                      </div>
+                      <div class="spot-value">${esc(it.value)}</div>
+                    </div>
+                  </div>
+                  ${it.detail ? `<p class="spot-detail">${esc(it.detail)}</p>` : ''}
+                </article>
+              `;
+            })
             .join('')}
         </div>
       `;
@@ -683,6 +751,15 @@
       el.dashDepthTag.textContent = depthLabel(record.depth);
       el.dashTitle.textContent = b.topic || record.topic;
       el.dashPitch.textContent = b.elevator_pitch || '';
+
+      if (b.hero_image) {
+        el.dashHeroVisual.classList.remove('hidden');
+        el.dashHeroVisual.classList.toggle('fit-contain', b.hero_image_fit === 'contain');
+        el.dashHeroVisual.innerHTML = `<img src="${esc(b.hero_image)}" alt="${esc(b.topic || record.topic)}" referrerpolicy="no-referrer" />`;
+      } else {
+        el.dashHeroVisual.classList.add('hidden');
+        el.dashHeroVisual.innerHTML = '';
+      }
 
       const pulseCards = Array.isArray(b.pulse_cards) ? b.pulse_cards : [];
       el.dashPulseGrid.classList.toggle('hidden', !pulseCards.length);
@@ -1313,6 +1390,22 @@
       saveHistory([]);
       toast('Historial limpiado');
     });
+
+    // CSP-safe graceful fallback if any external poster/logo fails to load
+    el.dashboard.addEventListener(
+      'error',
+      (e) => {
+        const img = e.target;
+        if (!img || img.tagName !== 'IMG') return;
+        const posterWrap = img.closest('.release-poster, .cat-poster-wrap, .dash-hero-visual');
+        if (posterWrap) {
+          posterWrap.classList.add('hidden');
+        } else {
+          img.classList.add('hidden');
+        }
+      },
+      true
+    );
 
     // Init
     syncDepthUI();

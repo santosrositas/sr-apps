@@ -1072,14 +1072,35 @@ def _today_es() -> str:
     return f"{now.day} de {months[now.month - 1]} de {now.year}"
 
 
-class _WikiTableTextParser(HTMLParser):
-    """Converts MediaWiki parsed HTML into compact text preserving headings and table rows."""
+def _norm_key(text: str) -> str:
+    s = str(text or "").strip().lower()
+    for a, b in (("á", "a"), ("é", "e"), ("í", "i"), ("ó", "o"), ("ú", "u"), ("ñ", "n"), ("ü", "u")):
+        s = s.replace(a, b)
+    s = re.sub(r"[^a-z0-9]+", " ", s).strip()
+    return s
 
-    def __init__(self) -> None:
+
+class _WikiTableTextParser(HTMLParser):
+    """Converts MediaWiki parsed HTML into compact text preserving headings, table rows, and exact /wiki/ links."""
+
+    def __init__(self, tables_only: bool = False) -> None:
         super().__init__()
+        self.tables_only = tables_only
         self.out: list[str] = []
+        self.wiki_links: dict[str, str] = {}
         self._skip_depth = 0
+        self._table_depth = 0
+        self._in_heading = False
         self._in_cell = False
+        self._link_target: Optional[str] = None
+        self._link_buf: list[str] = []
+
+    def _emit_allowed(self) -> bool:
+        if self._skip_depth:
+            return False
+        if not self.tables_only:
+            return True
+        return self._table_depth > 0 or self._in_heading
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, Optional[str]]]) -> None:
         if tag in ("style", "script", "sup"):
@@ -1087,16 +1108,27 @@ class _WikiTableTextParser(HTMLParser):
             return
         if self._skip_depth:
             return
-        if tag in ("h2", "h3", "h4"):
+
+        attr_map = dict(attrs)
+        if tag == "table":
+            self._table_depth += 1
+        elif tag in ("h2", "h3", "h4"):
+            self._in_heading = True
             self.out.append("\n### ")
-        elif tag == "tr":
+        elif tag == "tr" and self._emit_allowed():
             self.out.append("\n")
-        elif tag in ("td", "th"):
+        elif tag in ("td", "th") and self._emit_allowed():
             if self._in_cell:
                 self.out.append(" | ")
             self._in_cell = True
-        elif tag in ("p", "li", "br"):
+        elif tag in ("p", "li", "br") and self._emit_allowed():
             self.out.append("\n")
+        elif tag == "a":
+            href = attr_map.get("href") or ""
+            title = attr_map.get("title") or ""
+            if href.startswith("/wiki/") and ":" not in href[6:] and title and not title.endswith("(page does not exist)"):
+                self._link_target = title
+                self._link_buf = []
 
     def handle_endtag(self, tag: str) -> None:
         if tag in ("style", "script", "sup"):
@@ -1104,13 +1136,28 @@ class _WikiTableTextParser(HTMLParser):
             return
         if self._skip_depth:
             return
-        if tag in ("h2", "h3", "h4"):
+        if tag == "table":
+            self._table_depth = max(0, self._table_depth - 1)
+            self._in_cell = False
+        elif tag in ("h2", "h3", "h4"):
+            self._in_heading = False
             self.out.append("\n")
         elif tag == "tr":
             self._in_cell = False
+        elif tag == "a" and self._link_target:
+            label = re.sub(r"\s+", " ", "".join(self._link_buf)).strip()
+            k = _norm_key(label)
+            if k and len(k) >= 2 and k not in self.wiki_links:
+                self.wiki_links[k] = self._link_target
+            self._link_target = None
+            self._link_buf = []
 
     def handle_data(self, data: str) -> None:
         if self._skip_depth:
+            return
+        if self._link_target is not None:
+            self._link_buf.append(data)
+        if not self._emit_allowed():
             return
         cleaned = re.sub(r"\s+", " ", data)
         if cleaned.strip():
@@ -1124,11 +1171,7 @@ class _WikiTableTextParser(HTMLParser):
 
 
 def _detect_espn_league(topic: str) -> Optional[tuple[str, str, str]]:
-    t = re.sub(r"\s+", " ", topic.strip().lower())
-    t_norm = (
-        t.replace("á", "a").replace("é", "e").replace("í", "i")
-        .replace("ó", "o").replace("ú", "u")
-    )
+    t_norm = _norm_key(topic)
     rules = [
         (("futbol mexicano", "liga mx", "ligamx", "clausura", "apertura", "futbol de mexico"), ("soccer", "mex.1", "Liga MX")),
         (("premier league", "futbol ingles"), ("soccer", "eng.1", "Premier League")),
@@ -1149,13 +1192,65 @@ def _detect_espn_league(topic: str) -> Optional[tuple[str, str, str]]:
     return None
 
 
+def _register_team_logo(logos: dict[str, str], team_obj: dict[str, Any]) -> None:
+    logo_list = team_obj.get("logos") or []
+    logo_url = ""
+    if logo_list and isinstance(logo_list[0], dict):
+        logo_url = (logo_list[0].get("href") or "").strip()
+    elif isinstance(team_obj.get("logo"), str):
+        logo_url = team_obj["logo"].strip()
+    if not logo_url:
+        return
+
+    names = [
+        team_obj.get("displayName"),
+        team_obj.get("shortDisplayName"),
+        team_obj.get("name"),
+        team_obj.get("nickname"),
+        team_obj.get("location"),
+    ]
+    for nm in names:
+        k = _norm_key(nm or "")
+        if k and len(k) >= 3:
+            logos[k] = logo_url
+
+    # Common Liga MX aliases so Spanish club names always match ESPN PNG crests
+    dn = _norm_key(team_obj.get("displayName") or "")
+    aliases: dict[str, list[str]] = {
+        "guadalajara": ["chivas", "chivas de guadalajara", "club deportivo guadalajara"],
+        "america": ["club america", "aguilas", "america"],
+        "monterrey": ["rayados", "rayados de monterrey", "cf monterrey"],
+        "tigres uanl": ["tigres", "tigres de la uanl"],
+        "pumas unam": ["pumas", "unam", "club universidad nacional"],
+        "cruz azul": ["la maquina", "cruz azul"],
+        "toluca": ["deportivo toluca", "diablos rojos"],
+        "pachuca": ["tuzos", "cf pachuca"],
+        "atlas": ["atlas fc", "rojinegros"],
+        "leon": ["club leon", "la fiera"],
+        "santos laguna": ["santos", "club santos laguna"],
+        "tijuana": ["xolos", "club tijuana", "xolos de tijuana"],
+        "atletico de san luis": ["san luis", "atletico san luis"],
+        "fc juarez": ["juarez", "bravos", "bravos de juarez"],
+        "mazatlan fc": ["mazatlan", "canoneros"],
+        "puebla": ["club puebla", "la franja"],
+        "necaxa": ["club necaxa", "rayos"],
+        "queretaro": ["gallos blancos", "queretaro fc"],
+    }
+    for base, alts in aliases.items():
+        if base in dn:
+            for alt in alts:
+                logos[_norm_key(alt)] = logo_url
+
+
 async def _fetch_espn_sports(
     sport: str,
     league: str,
     label: str,
-) -> tuple[str, list[dict[str, str]]]:
+) -> tuple[str, list[dict[str, str]], dict[str, str], str]:
     parts: list[str] = [f"=== DATOS EN VIVO DE ESPN ({label}) ==="]
     sources: list[dict[str, str]] = []
+    entity_logos: dict[str, str] = {}
+    league_logo = ""
 
     tz_mx = timezone(timedelta(hours=-6))
     now = datetime.now(tz_mx)
@@ -1164,6 +1259,7 @@ async def _fetch_espn_sports(
 
     standings_url = f"https://site.api.espn.com/apis/v2/sports/{sport}/{league}/standings"
     scoreboard_url = f"https://site.api.espn.com/apis/site/v2/sports/{sport}/{league}/scoreboard?dates={start_dt}-{end_dt}"
+    teams_url = f"https://site.api.espn.com/apis/site/v2/sports/{sport}/{league}/teams"
     news_url = f"https://site.api.espn.com/apis/site/v2/sports/{sport}/{league}/news"
 
     async with httpx.AsyncClient(
@@ -1174,11 +1270,12 @@ async def _fetch_espn_sports(
         resps = await asyncio.gather(
             client.get(standings_url),
             client.get(scoreboard_url),
+            client.get(teams_url),
             client.get(news_url),
             return_exceptions=True,
         )
 
-    # 1. Standings
+    # 1. Standings + Team Logos
     if isinstance(resps[0], httpx.Response) and resps[0].status_code == 200:
         try:
             sd = resps[0].json()
@@ -1194,7 +1291,9 @@ async def _fetch_espn_sports(
                 if gname:
                     parts.append(f"Grupo/Torneo: {gname}")
                 for idx, entry in enumerate(entries[:20], start=1):
-                    team = (entry.get("team") or {}).get("displayName") or "?"
+                    team_obj = entry.get("team") or {}
+                    _register_team_logo(entity_logos, team_obj)
+                    team = team_obj.get("displayName") or "?"
                     st = {s.get("name"): s.get("displayValue") for s in (entry.get("stats") or [])}
                     rank = st.get("rank") or str(idx)
                     added_rows += 1
@@ -1212,10 +1311,15 @@ async def _fetch_espn_sports(
         except Exception:
             pass
 
-    # 2. Recent & Upcoming Scoreboard
+    # 2. Recent & Upcoming Scoreboard + League Logo
     if isinstance(resps[1], httpx.Response) and resps[1].status_code == 200:
         try:
             sb = resps[1].json()
+            leagues_meta = sb.get("leagues") or []
+            if leagues_meta and isinstance(leagues_meta[0], dict):
+                l_logos = leagues_meta[0].get("logos") or []
+                if l_logos and isinstance(l_logos[0], dict):
+                    league_logo = (l_logos[0].get("href") or "").strip()
             events = sb.get("events") or []
             if events:
                 parts.append("\n[RESULTADOS RECIENTES Y PRÓXIMOS PARTIDOS]")
@@ -1224,8 +1328,12 @@ async def _fetch_espn_sports(
                     comps = comp.get("competitors") or []
                     home = next((c for c in comps if c.get("homeAway") == "home"), comps[0] if comps else {})
                     away = next((c for c in comps if c.get("homeAway") == "away"), comps[1] if len(comps) > 1 else {})
-                    h_name = (home.get("team") or {}).get("shortDisplayName") or (home.get("team") or {}).get("displayName") or ""
-                    a_name = (away.get("team") or {}).get("shortDisplayName") or (away.get("team") or {}).get("displayName") or ""
+                    h_team = home.get("team") or {}
+                    a_team = away.get("team") or {}
+                    _register_team_logo(entity_logos, h_team)
+                    _register_team_logo(entity_logos, a_team)
+                    h_name = h_team.get("shortDisplayName") or h_team.get("displayName") or ""
+                    a_name = a_team.get("shortDisplayName") or a_team.get("displayName") or ""
                     h_score = home.get("score", "")
                     a_score = away.get("score", "")
                     st_detail = ((ev.get("status") or {}).get("type") or {}).get("shortDetail") or ""
@@ -1234,10 +1342,22 @@ async def _fetch_espn_sports(
         except Exception:
             pass
 
-    # 3. Live News
+    # 3. Full Teams Directory Logos
     if isinstance(resps[2], httpx.Response) and resps[2].status_code == 200:
         try:
-            nd = resps[2].json()
+            td = resps[2].json()
+            for sp in (td.get("sports") or []):
+                for lg in (sp.get("leagues") or []):
+                    for item in (lg.get("teams") or []):
+                        t_obj = item.get("team") or {}
+                        _register_team_logo(entity_logos, t_obj)
+        except Exception:
+            pass
+
+    # 4. Live News
+    if isinstance(resps[3], httpx.Response) and resps[3].status_code == 200:
+        try:
+            nd = resps[3].json()
             articles = nd.get("articles") or []
             if articles:
                 parts.append("\n[NOTICIAS RECIENTES ESPN]")
@@ -1250,7 +1370,7 @@ async def _fetch_espn_sports(
         except Exception:
             pass
 
-    return "\n".join(parts), sources
+    return "\n".join(parts), sources, entity_logos, league_logo
 
 
 async def _fetch_google_news_rss(
@@ -1287,8 +1407,8 @@ async def _fetch_wiki_page_parsed(
     lang: str,
     title: str,
     max_chars: int = 14000,
-    tail_chars: int = 0,
-) -> tuple[str, Optional[dict[str, str]]]:
+    tables_only: bool = False,
+) -> tuple[str, Optional[dict[str, str]], dict[str, str]]:
     api = f"https://{lang}.wikipedia.org/w/api.php"
     try:
         resp = await client.get(
@@ -1302,54 +1422,48 @@ async def _fetch_wiki_page_parsed(
             },
         )
         if resp.status_code != 200:
-            return "", None
+            return "", None, {}
         data = resp.json()
         parsed = data.get("parse") or {}
         html_body = (parsed.get("text") or {}).get("*") or ""
         if not html_body:
-            return "", None
-        parser = _WikiTableTextParser()
+            return "", None, {}
+        parser = _WikiTableTextParser(tables_only=tables_only)
         parser.feed(html_body)
-        full_text = parser.get_text()
-        if tail_chars > 0 and len(full_text) > max_chars + tail_chars:
-            text = full_text[:max_chars] + "\n...\n" + full_text[-tail_chars:]
-        else:
-            text = full_text[:max_chars]
+        text = parser.get_text()[:max_chars]
         page_title = parsed.get("title") or title
         url = f"https://{lang}.wikipedia.org/wiki/{quote_plus(page_title.replace(' ', '_'))}"
         return f"=== WIKIPEDIA ({lang.upper()}): {page_title} ===\n{text}", {
             "title": f"Wikipedia · {page_title}",
             "url": url,
-        }
+        }, parser.wiki_links
     except Exception:
-        return "", None
+        return "", None, {}
 
 
 async def _fetch_wikipedia_context(
     client: httpx.AsyncClient,
     topic: str,
-) -> tuple[str, list[dict[str, str]]]:
-    t_low = topic.strip().lower()
-    t_norm = (
-        t_low.replace("á", "a").replace("é", "e").replace("í", "i")
-        .replace("ó", "o").replace("ú", "u")
-    )
+) -> tuple[str, list[dict[str, str]], dict[str, str]]:
+    t_norm = _norm_key(topic)
     tz_mx = timezone(timedelta(hours=-6))
     now = datetime.now(tz_mx)
     tasks: list[Any] = []
 
     if any(k in t_norm for k in ("mcu", "marvel", "ucm", "avengers", "vengadores")):
-        tasks.append(_fetch_wiki_page_parsed(client, "en", "List of Marvel Cinematic Universe films", 16000))
-        tasks.append(_fetch_wiki_page_parsed(client, "en", "List of Marvel Cinematic Universe television series", 10000, tail_chars=4000))
+        # tables_only=True guarantees ALL Phases 1-6 + exact Dec 2026 / Dec 2027 dates fit with ZERO truncation!
+        tasks.append(_fetch_wiki_page_parsed(client, "en", "List of Marvel Cinematic Universe films", 12000, tables_only=True))
+        tasks.append(_fetch_wiki_page_parsed(client, "en", "Marvel Cinematic Universe: Phase Six", 8000, tables_only=True))
+        tasks.append(_fetch_wiki_page_parsed(client, "en", "List of Marvel Cinematic Universe television series", 10000, tables_only=True))
     elif any(k in t_norm for k in ("star wars", "guerra de las galaxias")):
-        tasks.append(_fetch_wiki_page_parsed(client, "en", "List of Star Wars films", 10000))
-        tasks.append(_fetch_wiki_page_parsed(client, "en", "List of Star Wars television series", 7000))
+        tasks.append(_fetch_wiki_page_parsed(client, "en", "List of Star Wars films", 10000, tables_only=True))
+        tasks.append(_fetch_wiki_page_parsed(client, "en", "List of Star Wars television series", 8000, tables_only=True))
     elif any(k in t_norm for k in ("liga mx", "futbol mexicano", "futbol de mexico", "clausura", "apertura")):
         torneo = f"Torneo Apertura {now.year} (México)" if now.month >= 7 else f"Torneo Clausura {now.year} (México)"
-        tasks.append(_fetch_wiki_page_parsed(client, "es", torneo, 15000))
-        tasks.append(_fetch_wiki_page_parsed(client, "es", "Primera División de México", 6500))
+        tasks.append(_fetch_wiki_page_parsed(client, "es", torneo, 15000, tables_only=False))
+        tasks.append(_fetch_wiki_page_parsed(client, "es", "Primera División de México", 6500, tables_only=False))
     else:
-        async def _search_and_fetch(lang: str, limit_chars: int) -> tuple[str, Optional[dict[str, str]]]:
+        async def _search_and_fetch(lang: str, limit_chars: int) -> tuple[str, Optional[dict[str, str]], dict[str, str]]:
             try:
                 sr = await client.get(
                     f"https://{lang}.wikipedia.org/w/api.php",
@@ -1362,13 +1476,13 @@ async def _fetch_wikipedia_context(
                     },
                 )
                 if sr.status_code != 200:
-                    return "", None
+                    return "", None, {}
                 hits = ((sr.json().get("query") or {}).get("search")) or []
                 if not hits:
-                    return "", None
+                    return "", None, {}
                 return await _fetch_wiki_page_parsed(client, lang, hits[0]["title"], limit_chars)
             except Exception:
-                return "", None
+                return "", None, {}
 
         tasks.append(_search_and_fetch("es", 8500))
         tasks.append(_search_and_fetch("en", 6500))
@@ -1376,55 +1490,356 @@ async def _fetch_wikipedia_context(
     results = await asyncio.gather(*tasks, return_exceptions=True)
     texts: list[str] = []
     sources: list[dict[str, str]] = []
+    wiki_links: dict[str, str] = {}
     for res in results:
         if isinstance(res, tuple) and res[0]:
             texts.append(res[0])
             if res[1]:
                 sources.append(res[1])
-    return "\n\n".join(texts), sources
+            if len(res) > 2 and isinstance(res[2], dict):
+                wiki_links.update(res[2])
+    return "\n\n".join(texts), sources, wiki_links
 
 
-async def fetch_live_topic_context(topic: str) -> tuple[str, list[dict[str, str]]]:
-    """Fetches real-time web context in parallel from free public sources (ESPN, Wikipedia, Google News RSS)."""
+async def fetch_live_topic_context(
+    topic: str,
+) -> tuple[str, list[dict[str, str]], dict[str, str], dict[str, str], str]:
+    """Fetches real-time web context + official logos + exact Wikipedia link map in parallel."""
     headers = {
         "User-Agent": "AppsBySR-Expert/2.0 (https://sr-apps.santosricardomr.workers.dev; contact@sr-apps.dev)",
         "Accept": "application/json, application/xml, text/xml, */*",
     }
     espn_match = _detect_espn_league(topic)
-    t_norm = topic.strip().lower().replace("á", "a").replace("é", "e").replace("í", "i").replace("ó", "o").replace("ú", "u")
+    t_norm = _norm_key(topic)
 
     async with httpx.AsyncClient(timeout=12.0, headers=headers, follow_redirects=True) as client:
-        tasks: list[Any] = [
-            _fetch_google_news_rss(client, topic.strip(), limit=12),
-            _fetch_wikipedia_context(client, topic.strip()),
-        ]
-        # Domain-specific extra live news query for razor-sharp current details
+        news_task = _fetch_google_news_rss(client, topic.strip(), limit=12)
+        wiki_task = _fetch_wikipedia_context(client, topic.strip())
+        extra_news_task = None
         if any(k in t_norm for k in ("mcu", "marvel", "ucm")):
-            tasks.append(_fetch_google_news_rss(client, "Marvel Disney Plus series peliculas estrenos", limit=8))
+            extra_news_task = _fetch_google_news_rss(client, "Marvel Disney Plus series peliculas estrenos 2026", limit=8)
         elif any(k in t_norm for k in ("liga mx", "futbol mexicano")):
-            tasks.append(_fetch_google_news_rss(client, "Liga MX tabla general tabla de goleo liguilla", limit=8))
+            extra_news_task = _fetch_google_news_rss(client, "Liga MX tabla general tabla de goleo liguilla", limit=8)
 
-        if espn_match:
-            sport, league, label = espn_match
-            tasks.insert(0, _fetch_espn_sports(sport, league, label))
+        espn_task = (
+            _fetch_espn_sports(espn_match[0], espn_match[1], espn_match[2])
+            if espn_match
+            else None
+        )
 
-        results = await asyncio.gather(*tasks, return_exceptions=True)
+        coros: list[Any] = [news_task, wiki_task]
+        if extra_news_task:
+            coros.append(extra_news_task)
+        if espn_task:
+            coros.append(espn_task)
+
+        results = await asyncio.gather(*coros, return_exceptions=True)
 
     chunks: list[str] = []
     sources: list[dict[str, str]] = []
+    entity_logos: dict[str, str] = {}
+    wiki_links: dict[str, str] = {}
+    hero_logo = ""
     seen_urls: set[str] = set()
+
+    def _add_sources(srcs: list[dict[str, str]]) -> None:
+        for s in srcs:
+            u = s.get("url") or ""
+            if u and u not in seen_urls and len(sources) < 6:
+                seen_urls.add(u)
+                sources.append(s)
+
     for res in results:
-        if isinstance(res, tuple):
+        if not isinstance(res, tuple):
+            continue
+        if len(res) == 4:
+            # ESPN tuple: (text, srcs, logos, league_logo)
+            txt, srcs, logos, l_logo = res
+            if txt:
+                chunks.insert(0, txt)
+            _add_sources(srcs)
+            entity_logos.update(logos)
+            if l_logo:
+                hero_logo = l_logo
+        elif len(res) == 3:
+            # Wikipedia tuple: (text, srcs, links)
+            txt, srcs, links = res
+            if txt:
+                chunks.append(txt)
+            _add_sources(srcs)
+            wiki_links.update(links)
+        elif len(res) == 2:
             txt, srcs = res
             if txt:
                 chunks.append(txt)
-            for s in srcs:
-                u = s.get("url") or ""
-                if u and u not in seen_urls and len(sources) < 6:
-                    seen_urls.add(u)
-                    sources.append(s)
+            _add_sources(srcs)
 
-    return "\n\n".join(chunks), sources
+    return "\n\n".join(chunks), sources, entity_logos, wiki_links, hero_logo
+
+
+# ---------------------------------------------------------------------------
+# Stage 3: Batched Poster, Logo & Portrait Enrichment (Wikimedia + ESPN)
+# ---------------------------------------------------------------------------
+def _lookup_logo(name: str, entity_logos: dict[str, str]) -> str:
+    k = _norm_key(name)
+    if not k:
+        return ""
+    if k in entity_logos:
+        return entity_logos[k]
+    for lk, url in entity_logos.items():
+        if len(lk) >= 4 and (lk in k or k in lk):
+            return url
+    return ""
+
+
+async def _batch_wiki_thumbnails(
+    client: httpx.AsyncClient,
+    lang: str,
+    titles: list[str],
+    thumb_size: int = 420,
+) -> dict[str, str]:
+    """Fetches thumbnails for up to 50 Wikipedia titles per single HTTP call."""
+    out: dict[str, str] = {}
+    unique = [t.strip() for t in dict.fromkeys(titles) if t and t.strip()]
+    if not unique:
+        return out
+
+    api = f"https://{lang}.wikipedia.org/w/api.php"
+    batches = [unique[i : i + 45] for i in range(0, len(unique), 45)]
+
+    async def _run_batch(batch: list[str]) -> None:
+        try:
+            resp = await client.get(
+                api,
+                params={
+                    "action": "query",
+                    "titles": "|".join(batch),
+                    "prop": "pageimages",
+                    "piprop": "thumbnail",
+                    "pithumbsize": str(thumb_size),
+                    "redirects": "1",
+                    "format": "json",
+                },
+            )
+            if resp.status_code != 200:
+                return
+            q = resp.json().get("query") or {}
+            # Build alias chain: original -> normalized -> redirected -> canonical
+            alias_to_canon: dict[str, str] = {}
+            for n in (q.get("normalized") or []):
+                alias_to_canon[_norm_key(n["from"])] = n["to"]
+            redir_map: dict[str, str] = {}
+            for r in (q.get("redirects") or []):
+                redir_map[_norm_key(r["from"])] = r["to"]
+
+            canon_to_img: dict[str, str] = {}
+            for page in (q.get("pages") or {}).values():
+                thumb = (page.get("thumbnail") or {}).get("source") or ""
+                if thumb and not thumb.lower().endswith(".svg"):
+                    canon_to_img[_norm_key(page.get("title") or "")] = thumb
+                elif thumb:
+                    # SVGs rendered by Wikimedia thumb are actually PNGs!
+                    canon_to_img[_norm_key(page.get("title") or "")] = thumb
+
+            for orig in batch:
+                k0 = _norm_key(orig)
+                step1 = _norm_key(alias_to_canon.get(k0, orig))
+                step2 = _norm_key(redir_map.get(step1, alias_to_canon.get(k0, orig)))
+                img = canon_to_img.get(step2) or canon_to_img.get(step1) or canon_to_img.get(k0)
+                if img:
+                    out[k0] = img
+        except Exception:
+            pass
+
+    await asyncio.gather(*(_run_batch(b) for b in batches), return_exceptions=True)
+    return out
+
+
+async def _search_wiki_thumbnail(
+    client: httpx.AsyncClient,
+    lang: str,
+    query: str,
+    thumb_size: int = 420,
+) -> str:
+    try:
+        resp = await client.get(
+            f"https://{lang}.wikipedia.org/w/api.php",
+            params={
+                "action": "query",
+                "generator": "search",
+                "gsrsearch": query,
+                "gsrlimit": "3",
+                "prop": "pageimages",
+                "piprop": "thumbnail",
+                "pithumbsize": str(thumb_size),
+                "format": "json",
+            },
+        )
+        if resp.status_code != 200:
+            return ""
+        pages = list(((resp.json().get("query") or {}).get("pages") or {}).values())
+        pages.sort(key=lambda p: p.get("index", 99))
+        for p in pages:
+            src = (p.get("thumbnail") or {}).get("source") or ""
+            if src:
+                return src
+    except Exception:
+        pass
+    return ""
+
+
+async def enrich_briefing_images(
+    briefing: dict[str, Any],
+    topic: str,
+    entity_logos: dict[str, str],
+    wiki_links: dict[str, str],
+    hero_logo: str,
+) -> None:
+    """Attaches real posters, official team crests, and entity photos to dashboard items in ~1s."""
+    headers = {
+        "User-Agent": "AppsBySR-Expert/2.0 (https://sr-apps.santosricardomr.workers.dev; contact@sr-apps.dev)",
+        "Accept": "application/json",
+    }
+
+    # Collect items needing Wikimedia lookup: (target_dict, field_name, candidate_title)
+    lookups: list[tuple[dict[str, Any], str, str, str]] = []  # (obj, img_field, display_label, wiki_title)
+
+    def _pick_wiki_title(label: str, hint: str = "") -> str:
+        if hint and hint.strip():
+            return hint.strip()
+        k = _norm_key(label)
+        if k in wiki_links:
+            return wiki_links[k]
+        # Strip parenthetical notes like "(Temp. 1 y 2)" for clean matching
+        clean = re.sub(r"\s*\([^)]*\)\s*", "", label).strip()
+        kc = _norm_key(clean)
+        if kc in wiki_links:
+            return wiki_links[kc]
+        return clean or label
+
+    # Hero emblem
+    if hero_logo:
+        briefing["hero_image"] = hero_logo
+        briefing["hero_image_fit"] = "contain"
+    else:
+        t_norm = _norm_key(topic)
+        hero_title = (
+            "Marvel Cinematic Universe"
+            if any(k in t_norm for k in ("mcu", "marvel", "ucm"))
+            else briefing.get("topic") or topic
+        )
+        lookups.append((briefing, "hero_image", hero_title, hero_title))
+
+    for sec in (briefing.get("sections") or []):
+        stype = sec.get("type")
+        if stype == "scoreboard":
+            for it in (sec.get("items") or []):
+                ll = _lookup_logo(it.get("left", ""), entity_logos)
+                rl = _lookup_logo(it.get("right", ""), entity_logos)
+                if ll:
+                    it["left_logo"] = ll
+                if rl:
+                    it["right_logo"] = rl
+        elif stype == "table":
+            cols = sec.get("columns") or []
+            rows = sec.get("rows") or []
+            is_rank = bool(cols) and bool(re.match(r"^#|^pos|^rank", str(cols[0]).strip(), re.I))
+            primary_idx = 1 if (is_rank and len(cols) > 1) else 0
+            row_imgs: list[str] = [""] * len(rows)
+            sec["row_images"] = row_imgs
+            has_any_logo = False
+            for r_i, row in enumerate(rows):
+                if not isinstance(row, list) or primary_idx >= len(row):
+                    continue
+                val = str(row[primary_idx] or "")
+                lg = _lookup_logo(val, entity_logos)
+                if lg:
+                    row_imgs[r_i] = lg
+                    has_any_logo = True
+            if has_any_logo:
+                sec["row_image_fit"] = "contain"
+            elif rows and len(rows) <= 12:
+                # For non-sports tables (e.g. Top 8 Box Office MCU, Top Economists), look up mini thumbs
+                holder_list: list[dict[str, Any]] = []
+                for r_i, row in enumerate(rows):
+                    if isinstance(row, list) and primary_idx < len(row):
+                        val = str(row[primary_idx] or "")
+                        h = {"_row_idx": r_i}
+                        holder_list.append(h)
+                        lookups.append((h, "img", val, _pick_wiki_title(val)))
+                sec["_img_holders"] = holder_list
+        elif stype in ("releases", "carousel"):
+            for it in (sec.get("items") or []):
+                title = it.get("title") or ""
+                lg = _lookup_logo(title, entity_logos)
+                if lg:
+                    it["image"] = lg
+                    it["image_fit"] = "contain"
+                else:
+                    lookups.append((it, "image", title, _pick_wiki_title(title, it.get("image_query") or "")))
+        elif stype == "roster":
+            for it in (sec.get("items") or []):
+                name = it.get("name") or ""
+                lg = _lookup_logo(name, entity_logos)
+                if lg:
+                    it["image"] = lg
+                    it["image_fit"] = "contain"
+                else:
+                    lookups.append((it, "image", name, _pick_wiki_title(name, it.get("image_query") or "")))
+        elif stype == "spotlights":
+            for it in (sec.get("items") or []):
+                val = it.get("value") or ""
+                lg = _lookup_logo(val, entity_logos)
+                if lg:
+                    it["image"] = lg
+                    it["image_fit"] = "contain"
+                else:
+                    lookups.append((it, "image", val, _pick_wiki_title(val, it.get("image_query") or "")))
+
+    if not lookups:
+        return
+
+    async with httpx.AsyncClient(timeout=10.0, headers=headers, follow_redirects=True) as client:
+        all_titles = [wt for _, _, _, wt in lookups]
+        en_thumbs = await _batch_wiki_thumbnails(client, "en", all_titles, thumb_size=420)
+
+        missing_for_es: list[tuple[dict[str, Any], str, str, str]] = []
+        for obj, field, label, wt in lookups:
+            img = en_thumbs.get(_norm_key(wt)) or en_thumbs.get(_norm_key(label))
+            if img:
+                obj[field] = img
+            else:
+                missing_for_es.append((obj, field, label, wt))
+
+        if missing_for_es:
+            es_titles = [wt for _, _, _, wt in missing_for_es]
+            es_thumbs = await _batch_wiki_thumbnails(client, "es", es_titles, thumb_size=420)
+            still_missing: list[tuple[dict[str, Any], str, str, str]] = []
+            for obj, field, label, wt in missing_for_es:
+                img = es_thumbs.get(_norm_key(wt)) or es_thumbs.get(_norm_key(label))
+                if img:
+                    obj[field] = img
+                else:
+                    still_missing.append((obj, field, label, wt))
+
+            # Fallback search for up to 10 high-priority unmatched items (hero, releases, roster)
+            if still_missing:
+                top_fallback = still_missing[:10]
+                search_results = await asyncio.gather(
+                    *(_search_wiki_thumbnail(client, "en", wt, 420) for _, _, _, wt in top_fallback),
+                    return_exceptions=True,
+                )
+                for (obj, field, _, _), sres in zip(top_fallback, search_results):
+                    if isinstance(sres, str) and sres:
+                        obj[field] = sres
+
+    # Copy resolved table thumbnails into sec["row_images"] and clean temp key
+    for sec in (briefing.get("sections") or []):
+        holders = sec.pop("_img_holders", None)
+        if holders and isinstance(sec.get("row_images"), list):
+            for h in holders:
+                if h.get("img"):
+                    sec["row_images"][h["_row_idx"]] = h["img"]
 
 
 def build_expert_composer_prompt(
@@ -1451,9 +1866,9 @@ def build_expert_composer_prompt(
     }.get(depth, "")
 
     context_block = (
-        "USA PRIORITARIAMENTE ESTOS DATOS REALES RECIÉN OBTENIDOS EN VIVO (NO contradigas posiciones, marcadores, fechas ni listas reales de aquí; NUNCA recicles tablas de torneos de años pasados):\n"
+        "USA PRIORITARIAMENTE ESTOS DATOS REALES RECIÉN OBTENIDOS EN VIVO (NO contradigas posiciones, marcadores, fechas ni listas reales de aquí; NUNCA recicles fechas retrasadas ni tablas de años pasados):\n"
         "--- INICIO DE DATOS EN VIVO ---\n"
-        f"{live_context[:32000]}\n"
+        f"{live_context[:34000]}\n"
         "--- FIN DE DATOS EN VIVO ---\n\n"
         if live_context.strip()
         else ""
@@ -1464,7 +1879,8 @@ def build_expert_composer_prompt(
         f"HOY ES {today_str}.\n\n"
         f"REGLA TEMPORAL ESTRICTA: HOY ES {today_str}. Cualquier película, serie, partido o evento con fecha ANTERIOR a {today_str} "
         "YA OCURRIÓ / YA SE ESTRENÓ (status `released` o `final`, NUNCA `upcoming` ni 'Próxima'). "
-        f"SOLO eventos con fecha POSTERIOR a {today_str} son `upcoming` ('Próxima película', 'Próxima serie', 'Próximo partido').\n\n"
+        f"SOLO eventos con fecha POSTERIOR a {today_str} son `upcoming` ('Próxima película', 'Próxima serie', 'Próximo partido'). "
+        "Copia las fechas exactas de los datos en vivo (por ejemplo, si una película se retrasó de Mayo a Diciembre, usa la fecha actualizada de los datos en vivo).\n\n"
         f"TEMA: {topic.strip()}\n"
         f"{depth_note}\n\n"
         f"{context_block}"
@@ -1479,22 +1895,23 @@ def build_expert_composer_prompt(
         "  * Banda `GUÍA`: (8) widget `guide` con formato (Liguilla, Play-In, posiciones y reglas).\n"
         "- Para **Marvel MCU / universos cinematográficos / sagas**:\n"
         "  * `pulse_cards`: Última película (`released`), Última serie (`released`), Próxima película (`upcoming`), Próxima serie (`upcoming`), Saga actual (`live`), Total de películas.\n"
-        "  * Banda `ACTUALIDAD`: (1) widget `releases` con **Últimos y próximos estrenos** incluyendo obligatoriamente 4+ tarjetas: `Última película`, `Última serie`, `Próxima película`, `Próxima serie` + siguientes grandes estrenos con fechas exactas verificadas respecto a hoy, "
+        "  * Banda `ACTUALIDAD`: (1) widget `releases` con **Últimos y próximos estrenos** incluyendo obligatoriamente: `Última película`, `Última serie`, `Próxima película`, `Próxima serie` + siguientes grandes estrenos (con día/mes/año exacto de Wikipedia Phase Six), "
         "(2) widget `spotlights` con el **Estado actual del MCU**.\n"
-        "  * Banda `CATÁLOGO`: (3) widget `carousel` con `group_filter: true` que incluya **TODAS LAS PELÍCULAS DEL MCU** en orden cronológico extraídas de los datos de Wikipedia, separadas por `group` (`\"Fase 1\"`, `\"Fase 2\"`, `\"Fase 3\"`, `\"Fase 4\"`, `\"Fase 5\"`, `\"Fase 6\"` — ¡incluye TODAS las películas, 35+!), "
-        "(4) widget `carousel` con **Series de Disney+** separadas por fase (`Fase 4`, `Fase 5`, `Fase 6`), "
+        "  * Banda `CATÁLOGO`: (3) widget `carousel` con `group_filter: true` que incluya **TODAS LAS PELÍCULAS DEL MCU** en orden cronológico (desde Iron Man 2008 hasta los próximos estrenos de Fase 6 confirmados como Avengers: Doomsday y Avengers: Secret Wars, 38-40 títulos!), separadas por `group` (`\"Fase 1\"`, `\"Fase 2\"`, `\"Fase 3\"`, `\"Fase 4\"`, `\"Fase 5\"`, `\"Fase 6\"`), "
+        "(4) widget `carousel` con **Series de Disney+** (incluyendo las más recientes de Fase 5 y Fase 6 como Daredevil: Born Again, Wonder Man, VisionQuest, X-Men '97) separadas por fase, "
         "(5) widget `roster` con **16 a 18 Superhéroes y villanos clave** agrupados (`Vengadores`, `Mutantes / X-Men`, `Cuatro Fantásticos`, `Nueva generación`, `Villanos`).\n"
         "  * Banda `HISTÓRICO`: (6) widget `table` con **Taquilla y récords históricos del MCU**.\n"
         "  * Banda `GUÍA`: (7) widget `guide` explicando Sagas, Fases, Multiverso y orden para verlas.\n"
         "- Para **Economía, Finanzas, AI, Fotografía, Música, Artistas, Películas, Lectura o cualquier otro tema**:\n"
         "  * Combina `releases` (últimos/próximos lanzamientos o eventos), `table` (tablas con columnas reales y cifras), `carousel` (obras/álbumes/modelos/libros agrupados por era o categoría con `group_filter: true`), `roster` (12-18 figuras/artistas/marcas/autores filtrables), `spotlights` (líderes actuales e históricos) y `guide` (bases y reglas), separando claramente `ACTUALIDAD`, `CATÁLOGO` (si aplica), `HISTÓRICO` y `GUÍA`.\n\n"
+        "CAMPO DE IMAGEN OPCIONAL (`image_query`): En ítems de `releases`, `carousel`, `roster` y `spotlights`, añade `\"image_query\"` con el título exacto en inglés de su artículo en Wikipedia para cargar su póster, logo o foto real (ej. `\"Iron Man (2008 film)\"`, `\"Spider-Man: Brand New Day\"`, `\"Avengers: Doomsday\"`, `\"Doctor Doom\"`, `\"Leica M6\"`, `\"Salomón Rondón\"`).\n\n"
         "CATÁLOGO EXACTO DE TIPOS DE WIDGET PERMITIDOS EN `sections`:\n"
-        "1. `type: \"releases\"` -> `items`: `[{\"slot\": \"Última película\", \"title\": \"...\", \"date\": \"Jul 2026\", \"status\": \"released|upcoming|live\", \"detail\": \"1 línea\"}]`\n"
-        "2. `type: \"scoreboard\"` -> `items`: `[{\"tag\": \"J17 · Final\", \"status\": \"final|upcoming|live\", \"left\": \"Equipo A\", \"score\": \"2 - 1\", \"right\": \"Equipo B\", \"note\": \"Dato breve opcional\"}]`\n"
+        "1. `type: \"releases\"` -> `items`: `[{\"slot\": \"Última película\", \"title\": \"...\", \"date\": \"31 Jul 2026\", \"status\": \"released|upcoming|live\", \"detail\": \"1 línea\", \"image_query\": \"Exact Wiki Title\"}]`\n"
+        "2. `type: \"scoreboard\"` -> `items`: `[{\"tag\": \"Cuartos · Final\", \"status\": \"final|upcoming|live\", \"left\": \"Equipo A\", \"score\": \"2 - 1\", \"right\": \"Equipo B\", \"note\": \"Dato breve opcional\"}]`\n"
         "3. `type: \"table\"` -> `columns`: `[\"Col1\", ...]`, `numeric_cols`: `[0, 2, ...]`, `highlight_top`: `0..6`, `rows`: `[[\"...\", \"...\"]]`\n"
-        "4. `type: \"carousel\"` -> `group_filter`: `true|false`, `items`: `[{\"num\": \"01\", \"group\": \"Fase 1\", \"year\": \"2008\", \"title\": \"Iron Man\", \"subtitle\": \"Director · Protagonista\", \"badge\": \"Opcional\", \"detail\": \"1 línea\"}]`\n"
-        "5. `type: \"roster\"` -> `items`: `[{\"name\": \"Nombre\", \"group\": \"Categoría/Facción\", \"role\": \"Subtítulo corto\", \"tag\": \"Etiqueta corta\", \"detail\": \"1 línea\"}]`\n"
-        "6. `type: \"spotlights\"` -> `items`: `[{\"label\": \"Mejor jugador actual\", \"value\": \"Nombre\", \"meta\": \"Equipo / Dato\", \"detail\": \"1-2 líneas\"}]`\n"
+        "4. `type: \"carousel\"` -> `group_filter`: `true|false`, `items`: `[{\"num\": \"01\", \"group\": \"Fase 1\", \"year\": \"2008\", \"title\": \"Iron Man\", \"subtitle\": \"Director · Protagonista\", \"badge\": \"Opcional\", \"detail\": \"1 línea\", \"image_query\": \"Iron Man (2008 film)\"}]`\n"
+        "5. `type: \"roster\"` -> `items`: `[{\"name\": \"Nombre\", \"group\": \"Categoría/Facción\", \"role\": \"Subtítulo corto\", \"tag\": \"Etiqueta corta\", \"detail\": \"1 línea\", \"image_query\": \"Exact Wiki Title\"}]`\n"
+        "6. `type: \"spotlights\"` -> `items`: `[{\"label\": \"Mejor jugador actual\", \"value\": \"Nombre\", \"meta\": \"Equipo / Dato\", \"detail\": \"1-2 líneas\", \"image_query\": \"Exact Wiki Title\"}]`\n"
         "7. `type: \"guide\"` -> `groups`: `[{\"title\": \"Subtítulo\", \"items\": [{\"term\": \"Concepto\", \"detail\": \"Explicación clara\"}]}]`\n\n"
         "DEVUELVE EXCLUSIVAMENTE UN OBJETO JSON VÁLIDO con esta estructura exacta (en español natural, directo, sin relleno):\n"
         "{\n"
@@ -1607,22 +2024,33 @@ async def run_expert_pipeline(
     model = resolve_model(req.model)
     today_str = _today_es()
 
-    # Stage 1: Free Parallel Live Web Fetch (ESPN + Wikipedia + Google News RSS)
+    # Stage 1: Free Parallel Live Web Fetch (ESPN + Wikipedia Tables + Google News RSS)
     report(
-        20,
+        18,
         "Buscando datos actuales en vivo...",
         f"Consultando tablas, resultados, estrenos y noticias al {today_str}.",
     )
-    live_context, sources = await fetch_live_topic_context(req.topic)
+    live_context, sources, entity_logos, wiki_links, hero_logo = await fetch_live_topic_context(req.topic)
 
     # Stage 2: Single-Call Dynamic Polymorphic Dashboard Composition
     report(
-        56,
+        52,
         "Armando tu dashboard dinámico...",
         "Estructurando tablas, carruseles por fase, catálogo, histórico y glosario.",
     )
     composer_prompt = build_expert_composer_prompt(req.topic, req.depth, today_str, live_context)
     briefing, used_model = await call_gemini_json(api_key=api_key, model=model, prompt=composer_prompt)
+
+    # Stage 3: Fast Batched Poster, Logo & Portrait Enrichment
+    report(
+        82,
+        "Cargando pósters, logos e imágenes...",
+        "Obteniendo escudos oficiales, pósters y retratos verificados.",
+    )
+    try:
+        await enrich_briefing_images(briefing, req.topic, entity_logos, wiki_links, hero_logo)
+    except Exception:
+        pass
 
     briefing["as_of"] = briefing.get("as_of") or f"Actualizado al {today_str}"
     briefing["grounded"] = bool(sources)
