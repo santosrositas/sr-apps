@@ -1,7 +1,6 @@
 /* ==========================================================================
-   Apps by SR · Expert — Dynamic Dashboard Client Controller
-   Default depth: A fondo (configurable via gear icon)
-   Single-screen dashboard: KPIs · Carousels · Tables · Interactive Chips · % Loader
+   Apps by SR · Expert v2 — Live-Grounded Dynamic Dashboard Controller
+   Async 2-Stage Job Engine (Google Search -> Polymorphic Dashboard Widgets)
    ========================================================================== */
 
 (function () {
@@ -9,7 +8,7 @@
 
   const API_BASE = 'https://apps-video-lens-api.onrender.com';
   const DEFAULT_MODEL = 'gemini-3.6-flash';
-  const HISTORY_KEY = 'sr_expert_history_v1';
+  const HISTORY_KEY = 'sr_expert_history_v2';
   const DEPTH_KEY = 'sr_expert_depth_v1';
   const RING_CIRCUMFERENCE = 2 * Math.PI * 52; // r=52 => 326.73
 
@@ -22,10 +21,13 @@
       depth: loadDepth(),
       abortController: null,
       loaderTimer: null,
-      loaderPct: 0,
-      activeRankFilter: 'all',
+      displayPct: 0,
+      targetPct: 0,
+      serverFloorPct: 0,
+      widgetState: {}, // { [secIndex]: { group: 'all', view: 'carousel' } }
       activeVocabIndex: 0,
       showAllVocab: false,
+      navObserver: null,
       current: null,
       history: loadHistory(),
     };
@@ -51,17 +53,32 @@
       loaderStageTitle: document.getElementById('loaderStageTitle'),
       loaderStageSub: document.getElementById('loaderStageSub'),
       loaderBarFill: document.getElementById('loaderBarFill'),
+      lStep1: document.getElementById('lStep1'),
+      lStep2: document.getElementById('lStep2'),
+      lStep3: document.getElementById('lStep3'),
       cancelBtn: document.getElementById('cancelBtn'),
 
       dashboard: document.getElementById('dashboard'),
+      dashLivePill: document.getElementById('dashLivePill'),
+      dashAsOf: document.getElementById('dashAsOf'),
       dashCat: document.getElementById('dashCat'),
       dashDepthTag: document.getElementById('dashDepthTag'),
       dashTitle: document.getElementById('dashTitle'),
       dashPitch: document.getElementById('dashPitch'),
-      dashHighlights: document.getElementById('dashHighlights'),
+      dashPulseGrid: document.getElementById('dashPulseGrid'),
       copyDossierBtn: document.getElementById('copyDossierBtn'),
       shareDossierBtn: document.getElementById('shareDossierBtn'),
       newTopicBtn: document.getElementById('newTopicBtn'),
+
+      dashNav: document.getElementById('dashNav'),
+      dynamicSections: document.getElementById('dynamicSections'),
+
+      secTalkBand: document.getElementById('secTalkBand'),
+      secVocab: document.getElementById('secVocab'),
+      toggleAllVocabBtn: document.getElementById('toggleAllVocabBtn'),
+      vocabChips: document.getElementById('vocabChips'),
+      vocabActiveCard: document.getElementById('vocabActiveCard'),
+      vocabFullGrid: document.getElementById('vocabFullGrid'),
 
       secIce: document.getElementById('secIce'),
       iceCarousel: document.getElementById('iceCarousel'),
@@ -69,27 +86,15 @@
 
       secQuestions: document.getElementById('secQuestions'),
       questionsList: document.getElementById('questionsList'),
-      secPulse: document.getElementById('secPulse'),
-      pulseList: document.getElementById('pulseList'),
 
-      secRankings: document.getElementById('secRankings'),
-      rankFilterRail: document.getElementById('rankFilterRail'),
-      rankingsWrap: document.getElementById('rankingsWrap'),
-
-      secFundamentals: document.getElementById('secFundamentals'),
-      fundamentalsGrid: document.getElementById('fundamentalsGrid'),
-
-      secVocab: document.getElementById('secVocab'),
-      toggleAllVocabBtn: document.getElementById('toggleAllVocabBtn'),
-      vocabChips: document.getElementById('vocabChips'),
-      vocabActiveCard: document.getElementById('vocabActiveCard'),
-      vocabFullGrid: document.getElementById('vocabFullGrid'),
+      secAvoid: document.getElementById('secAvoid'),
+      avoidList: document.getElementById('avoidList'),
 
       secDebates: document.getElementById('secDebates'),
       debatesCarousel: document.getElementById('debatesCarousel'),
 
-      secAvoid: document.getElementById('secAvoid'),
-      avoidList: document.getElementById('avoidList'),
+      secSources: document.getElementById('secSources'),
+      sourcesList: document.getElementById('sourcesList'),
 
       coachLog: document.getElementById('coachLog'),
       coachForm: document.getElementById('coachForm'),
@@ -102,7 +107,7 @@
     };
 
     // -----------------------------------------------------------------------
-    // Storage & Preferences (default: A fondo)
+    // Preferences & Storage (default: A fondo)
     // -----------------------------------------------------------------------
     function loadDepth() {
       const saved = localStorage.getItem(DEPTH_KEY);
@@ -192,59 +197,68 @@
     }
 
     // -----------------------------------------------------------------------
-    // Percentage Loading Screen Controller (0% -> 100%)
+    // Server-Driven Percentage Loading Controller (0% -> 100%)
     // -----------------------------------------------------------------------
-    function setLoaderVisual(pct) {
+    function paintLoader(pct) {
       const clamped = Math.max(0, Math.min(100, Math.round(pct)));
-      state.loaderPct = clamped;
+      state.displayPct = clamped;
       el.loaderPct.textContent = String(clamped);
       el.loaderBarFill.style.width = `${clamped}%`;
-      const offset = RING_CIRCUMFERENCE * (1 - clamped / 100);
-      el.loaderRingFill.style.strokeDashoffset = String(offset);
+      el.loaderRingFill.style.strokeDashoffset = String(RING_CIRCUMFERENCE * (1 - clamped / 100));
 
-      if (clamped < 26) {
-        el.loaderStageTitle.textContent = 'Analizando el dominio...';
-        el.loaderStageSub.textContent = 'Identificando referentes clave y contexto actual.';
-      } else if (clamped < 58) {
-        el.loaderStageTitle.textContent = 'Compilando rankings y tablas...';
-        el.loaderStageSub.textContent = 'Ordenando los nombres, obras y datos que todo experto maneja.';
-      } else if (clamped < 85) {
-        el.loaderStageTitle.textContent = 'Diseñando rompe-hielo y glosario...';
-        el.loaderStageSub.textContent = 'Redactando frases listas para decir, reglas y debates.';
-      } else if (clamped < 100) {
-        el.loaderStageTitle.textContent = 'Armando tu dashboard...';
-        el.loaderStageSub.textContent = 'Últimos detalles para dejarlo claro y escaneable.';
-      } else {
-        el.loaderStageTitle.textContent = 'Briefing listo';
-        el.loaderStageSub.textContent = 'Mostrando tu dashboard interactivo.';
+      el.lStep1.className = 'l-step ' + (clamped >= 58 ? 'done' : 'active');
+      el.lStep2.className = 'l-step ' + (clamped >= 94 ? 'done' : clamped >= 55 ? 'active' : '');
+      el.lStep3.className = 'l-step ' + (clamped >= 100 ? 'done' : clamped >= 92 ? 'active' : '');
+    }
+
+    function updateLoaderStage(serverPct, title, sub) {
+      if (typeof serverPct === 'number' && serverPct > state.serverFloorPct) {
+        state.serverFloorPct = serverPct;
+        // Let the visual smoothly crawl between real server milestones
+        const ceiling = serverPct < 55 ? 54 : serverPct < 95 ? 95 : 100;
+        state.targetPct = Math.max(state.targetPct, serverPct);
+        state.stageCeiling = ceiling;
       }
+      if (title) el.loaderStageTitle.textContent = title;
+      if (sub) el.loaderStageSub.textContent = sub;
     }
 
     function startLoader(topic) {
       el.errorCard.classList.add('hidden');
       el.generateBtn.disabled = true;
       el.loaderTopicTag.textContent = topic;
+      el.loaderStageTitle.textContent = 'Buscando datos actuales en vivo...';
+      el.loaderStageSub.textContent = 'Consultando fuentes web verificadas al día de hoy.';
       el.loadingOverlay.classList.remove('hidden');
-      setLoaderVisual(4);
+
+      state.displayPct = 0;
+      state.serverFloorPct = 8;
+      state.targetPct = 12;
+      state.stageCeiling = 54;
+      paintLoader(4);
 
       clearInterval(state.loaderTimer);
-      const started = Date.now();
-      // Smooth asymptotic curve approaching 95% over ~16s (fast initial momentum, smooth glide)
       state.loaderTimer = setInterval(() => {
-        const elapsed = (Date.now() - started) / 1000;
-        const target = Math.min(95, Math.round(96 * (1 - Math.exp(-elapsed / 6.2))));
-        if (target > state.loaderPct) {
-          setLoaderVisual(target);
+        // Slowly glide toward current stage ceiling while waiting for server stage jump
+        if (state.targetPct < (state.stageCeiling || 95)) {
+          const step = state.targetPct < 45 ? 1.1 : 0.7;
+          state.targetPct = Math.min(state.stageCeiling || 95, state.targetPct + step);
         }
-      }, 180);
+        if (state.displayPct < state.targetPct) {
+          const next = state.displayPct + Math.max(1, (state.targetPct - state.displayPct) * 0.28);
+          paintLoader(Math.min(state.targetPct, next));
+        }
+      }, 220);
     }
 
     async function finishLoader(success) {
       clearInterval(state.loaderTimer);
       state.loaderTimer = null;
       if (success) {
-        setLoaderVisual(100);
-        await sleep(320);
+        el.loaderStageTitle.textContent = 'Briefing listo';
+        el.loaderStageSub.textContent = 'Mostrando tu dashboard actualizado.';
+        paintLoader(100);
+        await sleep(340);
       }
       el.loadingOverlay.classList.add('hidden');
       el.generateBtn.disabled = false;
@@ -257,8 +271,45 @@
     }
 
     // -----------------------------------------------------------------------
-    // Markdown-lite for Follow-up Coach
+    // Helpers
     // -----------------------------------------------------------------------
+    function initials(name) {
+      const words = String(name || '').trim().split(/\s+/).filter(Boolean);
+      if (!words.length) return 'SR';
+      if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+      return (words[0][0] + words[1][0]).toUpperCase();
+    }
+
+    function bandClass(band) {
+      const b = String(band || '').toUpperCase();
+      if (b.includes('ACTUAL')) return 'band-actual';
+      if (b.includes('CAT')) return 'band-catalog';
+      if (b.includes('HIST')) return 'band-historic';
+      if (b.includes('GU')) return 'band-guide';
+      return 'band-talk';
+    }
+
+    function groupColorClass(groupName, groupList) {
+      const idx = Math.max(0, groupList.indexOf(groupName));
+      return `p-${idx % 6}`;
+    }
+
+    function statusClass(status) {
+      const s = String(status || '').toLowerCase();
+      if (s === 'live' || s === 'en_vivo') return 'st-live';
+      if (s === 'upcoming' || s === 'proxima' || s === 'próxima') return 'st-upcoming';
+      if (s === 'released' || s === 'estreno') return 'st-released';
+      if (s === 'record') return 'st-record';
+      return '';
+    }
+
+    function scoreStatusLabel(status) {
+      const s = String(status || '').toLowerCase();
+      if (s === 'live') return 'EN VIVO';
+      if (s === 'upcoming') return 'PRÓXIMO';
+      return 'FINAL';
+    }
+
     function renderChatMarkdown(md) {
       const lines = String(md || '').replace(/\r\n/g, '\n').split('\n');
       let html = '';
@@ -286,38 +337,412 @@
     }
 
     // -----------------------------------------------------------------------
+    // Polymorphic Widget Renderers
+    // -----------------------------------------------------------------------
+    function renderReleasesWidget(sec) {
+      const items = Array.isArray(sec.items) ? sec.items : [];
+      return `
+        <div class="releases-grid">
+          ${items
+            .map(
+              (it) => `
+              <article class="release-card ${statusClass(it.status)}">
+                <div class="release-top">
+                  <span class="release-slot">${esc(it.slot || 'Estreno')}</span>
+                  ${it.date ? `<span class="release-date">${esc(it.date)}</span>` : ''}
+                </div>
+                <h4 class="release-title">${esc(it.title)}</h4>
+                ${it.detail ? `<p class="release-detail">${esc(it.detail)}</p>` : ''}
+              </article>
+            `
+            )
+            .join('')}
+        </div>
+      `;
+    }
+
+    function renderScoreboardWidget(sec) {
+      const items = Array.isArray(sec.items) ? sec.items : [];
+      return `
+        <div class="score-grid">
+          ${items
+            .map(
+              (it) => `
+              <article class="score-card">
+                <div class="score-top">
+                  <span class="score-tag">${esc(it.tag || 'Resultado')}</span>
+                  <span class="score-badge ${statusClass(it.status)}">${scoreStatusLabel(it.status)}</span>
+                </div>
+                <div class="score-match">
+                  <span class="score-team">${esc(it.left)}</span>
+                  <span class="score-pill">${esc(it.score || 'vs')}</span>
+                  <span class="score-team right">${esc(it.right)}</span>
+                </div>
+                ${it.note ? `<p class="score-note">${esc(it.note)}</p>` : ''}
+              </article>
+            `
+            )
+            .join('')}
+        </div>
+      `;
+    }
+
+    function renderTableWidget(sec) {
+      const cols = Array.isArray(sec.columns) ? sec.columns : [];
+      const rows = Array.isArray(sec.rows) ? sec.rows : [];
+      const numSet = new Set(Array.isArray(sec.numeric_cols) ? sec.numeric_cols : []);
+      const highlightTop = Number(sec.highlight_top || 0);
+      const isRankFirst = cols.length > 0 && /^#|^pos/i.test(String(cols[0]).trim());
+      const lastColIdx = cols.length - 1;
+
+      return `
+        <div class="table-shell">
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  ${cols
+                    .map((c, idx) => `<th class="${numSet.has(idx) && !(isRankFirst && idx === 0) ? 'num' : ''}">${esc(c)}</th>`)
+                    .join('')}
+                </tr>
+              </thead>
+              <tbody>
+                ${rows
+                  .map((row, rIdx) => {
+                    const cells = Array.isArray(row) ? row : [];
+                    const trClass =
+                      rIdx === 0 && highlightTop > 0
+                        ? 'rank-1'
+                        : rIdx < highlightTop
+                        ? 'top-zone'
+                        : '';
+                    return `
+                      <tr class="${trClass}">
+                        ${cells
+                          .map((val, cIdx) => {
+                            if (isRankFirst && cIdx === 0) {
+                              const badgeCls = rIdx === 0 ? 'r1' : rIdx === 1 ? 'r2' : rIdx === 2 ? 'r3' : '';
+                              return `<td><span class="rank-badge ${badgeCls}">${esc(val)}</span></td>`;
+                            }
+                            const isPrimary = (isRankFirst && cIdx === 1) || (!isRankFirst && cIdx === 0);
+                            const isNum = numSet.has(cIdx);
+                            const cls = [
+                              isNum ? 'num' : '',
+                              isPrimary ? 'col-primary' : '',
+                              isNum && cIdx === lastColIdx ? 'col-last-num' : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' ');
+                            return `<td class="${cls}">${esc(val)}</td>`;
+                          })
+                          .join('')}
+                      </tr>
+                    `;
+                  })
+                  .join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderCarouselBody(sec, secIdx) {
+      const items = Array.isArray(sec.items) ? sec.items : [];
+      const groups = Array.from(new Set(items.map((it) => it.group).filter(Boolean)));
+      const ws = state.widgetState[secIdx] || { group: 'all', view: 'carousel' };
+      const filtered = ws.group === 'all' ? items : items.filter((it) => it.group === ws.group);
+
+      const filterHtml =
+        groups.length > 1
+          ? `
+            <div class="filter-rail">
+              <button class="filter-chip ${ws.group === 'all' ? 'active' : ''}" type="button" data-wsec="${secIdx}" data-wgroup="all">Todas (${items.length})</button>
+              ${groups
+                .map((g) => {
+                  const count = items.filter((it) => it.group === g).length;
+                  return `<button class="filter-chip ${ws.group === g ? 'active' : ''}" type="button" data-wsec="${secIdx}" data-wgroup="${esc(g)}">${esc(g)} (${count})</button>`;
+                })
+                .join('')}
+            </div>
+          `
+          : '';
+
+      if (ws.view === 'list') {
+        return `
+          ${filterHtml}
+          <div class="catalog-list">
+            ${filtered
+              .map((it, i) => {
+                const pCls = groups.length ? groupColorClass(it.group, groups) : 'p-2';
+                const num = it.num || String(i + 1).padStart(2, '0');
+                return `
+                  <div class="catalog-list-row ${pCls}">
+                    <span class="cat-num">#${esc(num)}</span>
+                    <div class="catalog-list-main">
+                      <div class="catalog-list-title">${esc(it.title)}</div>
+                      <div class="catalog-list-sub">${esc([it.group, it.subtitle, it.detail].filter(Boolean).join(' · '))}</div>
+                    </div>
+                    ${it.year ? `<span class="cat-year">${esc(it.year)}</span>` : ''}
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>
+        `;
+      }
+
+      return `
+        ${filterHtml}
+        <div class="h-carousel">
+          ${filtered
+            .map((it, i) => {
+              const pCls = groups.length ? groupColorClass(it.group, groups) : 'p-2';
+              const num = it.num || String(i + 1).padStart(2, '0');
+              return `
+                <article class="catalog-card ${pCls}">
+                  <div>
+                    <div class="cat-top">
+                      <span class="cat-meta-left">
+                        <span class="cat-num">#${esc(num)}</span>
+                        ${it.group ? `<span class="cat-group-pill">${esc(it.group)}</span>` : ''}
+                      </span>
+                      ${it.year ? `<span class="cat-year">${esc(it.year)}</span>` : ''}
+                    </div>
+                    <h4 class="cat-title">${esc(it.title)}</h4>
+                    ${it.subtitle ? `<p class="cat-sub">${esc(it.subtitle)}</p>` : ''}
+                  </div>
+                  ${it.detail ? `<p class="cat-detail">${esc(it.detail)}</p>` : ''}
+                  ${it.badge ? `<span class="cat-badge">${esc(it.badge)}</span>` : ''}
+                </article>
+              `;
+            })
+            .join('')}
+        </div>
+      `;
+    }
+
+    function renderRosterBody(sec, secIdx) {
+      const items = Array.isArray(sec.items) ? sec.items : [];
+      const groups = Array.from(new Set(items.map((it) => it.group).filter(Boolean)));
+      const ws = state.widgetState[secIdx] || { group: 'all' };
+      const filtered = ws.group === 'all' ? items : items.filter((it) => it.group === ws.group);
+
+      const filterHtml =
+        groups.length > 1
+          ? `
+            <div class="filter-rail">
+              <button class="filter-chip ${ws.group === 'all' ? 'active' : ''}" type="button" data-wsec="${secIdx}" data-wgroup="all">Todos (${items.length})</button>
+              ${groups
+                .map((g) => {
+                  const count = items.filter((it) => it.group === g).length;
+                  return `<button class="filter-chip ${ws.group === g ? 'active' : ''}" type="button" data-wsec="${secIdx}" data-wgroup="${esc(g)}">${esc(g)} (${count})</button>`;
+                })
+                .join('')}
+            </div>
+          `
+          : '';
+
+      return `
+        ${filterHtml}
+        <div class="roster-grid">
+          ${filtered
+            .map((it) => {
+              const pCls = groups.length ? groupColorClass(it.group, groups) : 'p-2';
+              return `
+                <article class="roster-card ${pCls}">
+                  <span class="roster-avatar" aria-hidden="true">${esc(initials(it.name))}</span>
+                  <div class="roster-body">
+                    <div class="roster-head">
+                      <span class="roster-name">${esc(it.name)}</span>
+                      ${it.tag ? `<span class="roster-tag">${esc(it.tag)}</span>` : ''}
+                    </div>
+                    ${it.role ? `<span class="roster-role">${esc(it.role)}</span>` : ''}
+                    ${it.detail ? `<p class="roster-detail">${esc(it.detail)}</p>` : ''}
+                  </div>
+                </article>
+              `;
+            })
+            .join('')}
+        </div>
+      `;
+    }
+
+    function renderSpotlightsWidget(sec) {
+      const items = Array.isArray(sec.items) ? sec.items : [];
+      return `
+        <div class="spotlights-grid">
+          ${items
+            .map(
+              (it) => `
+              <article class="spot-card">
+                <div class="spot-top">
+                  <span class="spot-label">${esc(it.label)}</span>
+                  ${it.meta ? `<span class="spot-meta">${esc(it.meta)}</span>` : ''}
+                </div>
+                <div class="spot-value">${esc(it.value)}</div>
+                ${it.detail ? `<p class="spot-detail">${esc(it.detail)}</p>` : ''}
+              </article>
+            `
+            )
+            .join('')}
+        </div>
+      `;
+    }
+
+    function renderGuideWidget(sec) {
+      const groups = Array.isArray(sec.groups) ? sec.groups : [];
+      return `
+        <div class="guide-grid">
+          ${groups
+            .map(
+              (g) => `
+              <article class="guide-card">
+                <h4 class="guide-card-title">${esc(g.title)}</h4>
+                <div class="guide-items">
+                  ${(Array.isArray(g.items) ? g.items : [])
+                    .map(
+                      (it) => `
+                      <div>
+                        <span class="guide-term">${esc(it.term)}</span>
+                        <p class="guide-detail">${esc(it.detail)}</p>
+                      </div>
+                    `
+                    )
+                    .join('')}
+                </div>
+              </article>
+            `
+            )
+            .join('')}
+        </div>
+      `;
+    }
+
+    function renderSectionInner(sec, secIdx) {
+      const type = sec.type;
+      const ws = state.widgetState[secIdx] || { group: 'all', view: 'carousel' };
+      const rightControl =
+        type === 'carousel'
+          ? `
+            <div class="widget-head-right">
+              <button class="btn btn-ghost btn-sm" type="button" data-wview="${secIdx}">
+                ${ws.view === 'list' ? 'Vista carrusel' : 'Ver lista'}
+              </button>
+            </div>
+          `
+          : type === 'table' && Array.isArray(sec.rows)
+          ? `<span class="mono-tag">${sec.rows.length}</span>`
+          : '';
+
+      let bodyHtml = '';
+      if (type === 'releases') bodyHtml = renderReleasesWidget(sec);
+      else if (type === 'scoreboard') bodyHtml = renderScoreboardWidget(sec);
+      else if (type === 'table') bodyHtml = renderTableWidget(sec);
+      else if (type === 'carousel') bodyHtml = renderCarouselBody(sec, secIdx);
+      else if (type === 'roster') bodyHtml = renderRosterBody(sec, secIdx);
+      else if (type === 'spotlights') bodyHtml = renderSpotlightsWidget(sec);
+      else if (type === 'guide') bodyHtml = renderGuideWidget(sec);
+
+      return `
+        <div class="widget-head">
+          <div>
+            ${sec.band ? `<span class="widget-eyebrow">${esc(sec.band)}</span>` : ''}
+            <h3 class="widget-title">${esc(sec.title)}</h3>
+            ${sec.subtitle ? `<p class="widget-sub">${esc(sec.subtitle)}</p>` : ''}
+          </div>
+          ${rightControl}
+        </div>
+        ${bodyHtml}
+      `;
+    }
+
+    function rerenderSection(secIdx) {
+      const sections = state.current?.briefing?.sections || [];
+      const sec = sections[secIdx];
+      const node = document.getElementById(`dynSec_${secIdx}`);
+      if (!sec || !node) return;
+      node.innerHTML = renderSectionInner(sec, secIdx);
+    }
+
+    // -----------------------------------------------------------------------
     // Unified Dynamic Dashboard Renderer
     // -----------------------------------------------------------------------
     function renderDashboard(record, saveToRecents) {
       const b = record.briefing || {};
       state.current = { ...record, chatHistory: [] };
-      state.activeRankFilter = 'all';
+      state.widgetState = {};
       state.activeVocabIndex = 0;
       state.showAllVocab = false;
 
-      // 1. Hero + KPI Highlights
+      document.body.classList.add('has-dashboard');
+
+      // 1. Live Hero + Pulse Bento
+      el.dashAsOf.textContent = b.as_of || 'En vivo';
       el.dashCat.textContent = b.category || 'Briefing de experto';
       el.dashDepthTag.textContent = depthLabel(record.depth);
       el.dashTitle.textContent = b.topic || record.topic;
       el.dashPitch.textContent = b.elevator_pitch || '';
 
-      const highlights = Array.isArray(b.highlights) ? b.highlights : [];
-      el.dashHighlights.classList.toggle('hidden', !highlights.length);
-      el.dashHighlights.innerHTML = highlights
-        .slice(0, 4)
+      const pulseCards = Array.isArray(b.pulse_cards) ? b.pulse_cards : [];
+      el.dashPulseGrid.classList.toggle('hidden', !pulseCards.length);
+      el.dashPulseGrid.innerHTML = pulseCards
+        .slice(0, 6)
         .map(
-          (h) => `
-          <div class="kpi-tile">
-            <span class="kpi-label">${esc(h.label)}</span>
-            <span class="kpi-value">${esc(h.value)}</span>
+          (p) => `
+          <div class="pulse-card ${statusClass(p.status)}">
+            <span class="pulse-label">${esc(p.label)}</span>
+            <span class="pulse-value">${esc(p.value)}</span>
+            ${p.sub ? `<span class="pulse-sub">${esc(p.sub)}</span>` : ''}
           </div>
         `
         )
         .join('');
 
-      // 2. Icebreakers Carousel + Dots
+      // 2. Dynamic Sections + Band Dividers + Jump Nav
+      const sections = Array.isArray(b.sections) ? b.sections : [];
+      const navItems = [];
+      let lastBand = '';
+      const chunks = [];
+
+      sections.forEach((sec, idx) => {
+        state.widgetState[idx] = { group: 'all', view: 'carousel' };
+        const band = String(sec.band || '').toUpperCase();
+        if (band && band !== lastBand) {
+          lastBand = band;
+          chunks.push(`
+            <div class="band-divider ${bandClass(band)}">
+              <span class="band-dot" aria-hidden="true"></span>
+              <span class="band-label">${esc(band)}</span>
+              <span class="band-line" aria-hidden="true"></span>
+            </div>
+          `);
+        }
+        const domId = `dynSec_${idx}`;
+        navItems.push({ id: domId, label: sec.nav_label || sec.title });
+        chunks.push(`
+          <section id="${domId}" class="widget-block" data-nav-section="${domId}">
+            ${renderSectionInner(sec, idx)}
+          </section>
+        `);
+      });
+
+      el.dynamicSections.innerHTML = chunks.join('');
+
+      // 3. Vocabulary
+      const vocab = Array.isArray(b.vocabulary) ? b.vocabulary : [];
+      el.secVocab.classList.toggle('hidden', !vocab.length);
+      if (vocab.length) {
+        navItems.push({ id: 'secVocab', label: 'Glosario' });
+        renderVocabulary(vocab);
+      }
+
+      // 4. Icebreakers
       const icebreakers = Array.isArray(b.icebreakers) ? b.icebreakers : [];
       el.secIce.classList.toggle('hidden', !icebreakers.length);
+      if (icebreakers.length) {
+        navItems.push({ id: 'secIce', label: 'Rompe-hielo' });
+      }
       el.iceCarousel.innerHTML = icebreakers
         .map(
           (item, idx) => `
@@ -335,7 +760,7 @@
         .map((_, idx) => `<span class="c-dot ${idx === 0 ? 'active' : ''}"></span>`)
         .join('');
 
-      // 3. Smart Questions & Current Pulse
+      // 5. Smart Questions & Avoid
       const questions = Array.isArray(b.smart_questions) ? b.smart_questions : [];
       el.secQuestions.classList.toggle('hidden', !questions.length);
       el.questionsList.innerHTML = questions
@@ -349,69 +774,6 @@
         )
         .join('');
 
-      const pulse = Array.isArray(b.current_pulse) ? b.current_pulse : [];
-      el.secPulse.classList.toggle('hidden', !pulse.length);
-      el.pulseList.innerHTML = pulse
-        .map(
-          (p) => `
-          <div class="q-row">
-            <span class="row-num">●</span>
-            <span>${esc(p)}</span>
-          </div>
-        `
-        )
-        .join('');
-
-      // 4. Structured Ranking Tables + Filter Chips
-      const rankings = Array.isArray(b.rankings) ? b.rankings : [];
-      el.secRankings.classList.toggle('hidden', !rankings.length);
-      renderRankings(rankings);
-
-      // 5. Fundamentals Bento
-      const fundamentals = Array.isArray(b.fundamentals) ? b.fundamentals : [];
-      el.secFundamentals.classList.toggle('hidden', !fundamentals.length);
-      el.fundamentalsGrid.innerHTML = fundamentals
-        .map(
-          (sec) => `
-          <div class="fund-card">
-            <h4 class="fund-card-title">${esc(sec.title)}</h4>
-            <div class="fund-items">
-              ${(Array.isArray(sec.items) ? sec.items : [])
-                .map(
-                  (it) => `
-                  <div class="fund-row">
-                    <span class="fund-term">${esc(it.term)}</span>
-                    <p class="fund-detail">${esc(it.detail)}</p>
-                  </div>
-                `
-                )
-                .join('')}
-            </div>
-          </div>
-        `
-        )
-        .join('');
-
-      // 6. Interactive Vocabulary Chips
-      const vocab = Array.isArray(b.vocabulary) ? b.vocabulary : [];
-      el.secVocab.classList.toggle('hidden', !vocab.length);
-      renderVocabulary(vocab);
-
-      // 7. Classic Debates Carousel
-      const debates = Array.isArray(b.classic_debates) ? b.classic_debates : [];
-      el.secDebates.classList.toggle('hidden', !debates.length);
-      el.debatesCarousel.innerHTML = debates
-        .map(
-          (d) => `
-          <div class="debate-slide">
-            <h4 class="debate-title">${esc(d.debate)}</h4>
-            <p class="debate-angle">${esc(d.angle)}</p>
-          </div>
-        `
-        )
-        .join('');
-
-      // 8. Avoid / Rookie Traps
       const avoid = Array.isArray(b.avoid_saying) ? b.avoid_saying : [];
       el.secAvoid.classList.toggle('hidden', !avoid.length);
       el.avoidList.innerHTML = avoid
@@ -425,6 +787,40 @@
         )
         .join('');
 
+      // 6. Debates
+      const debates = Array.isArray(b.classic_debates) ? b.classic_debates : [];
+      el.secDebates.classList.toggle('hidden', !debates.length);
+      el.debatesCarousel.innerHTML = debates
+        .map(
+          (d) => `
+          <div class="debate-slide">
+            <h4 class="debate-title">${esc(d.debate)}</h4>
+            <p class="debate-angle">${esc(d.angle)}</p>
+          </div>
+        `
+        )
+        .join('');
+
+      // 7. Verified Live Sources
+      const sources = Array.isArray(b.sources) ? b.sources : [];
+      el.secSources.classList.toggle('hidden', !sources.length);
+      el.sourcesList.innerHTML = sources
+        .map(
+          (s) =>
+            `<a class="source-chip" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.title)}</a>`
+        )
+        .join('');
+
+      // Build Sticky Jump Nav
+      el.dashNav.classList.toggle('hidden', navItems.length < 2);
+      el.dashNav.innerHTML = navItems
+        .map(
+          (n, i) =>
+            `<button class="nav-pill ${i === 0 ? 'active' : ''}" type="button" data-jump="${esc(n.id)}">${esc(n.label)}</button>`
+        )
+        .join('');
+      setupNavObserver(navItems);
+
       el.coachLog.innerHTML = '';
       el.coachInput.value = '';
       el.dashboard.classList.remove('hidden');
@@ -436,64 +832,32 @@
         saveHistory([record, ...filtered]);
       }
 
-      el.dashboard.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 
-    function renderRankings(rankings) {
-      if (rankings.length > 1) {
-        el.rankFilterRail.classList.remove('hidden');
-        el.rankFilterRail.innerHTML = [
-          `<button class="filter-chip ${state.activeRankFilter === 'all' ? 'active' : ''}" type="button" data-rfilter="all">Todas (${rankings.length})</button>`,
-          ...rankings.map(
-            (g, i) =>
-              `<button class="filter-chip ${state.activeRankFilter === String(i) ? 'active' : ''}" type="button" data-rfilter="${i}">${esc(g.group)}</button>`
-          ),
-        ].join('');
-      } else {
-        el.rankFilterRail.classList.add('hidden');
+    function setupNavObserver(navItems) {
+      if (state.navObserver) {
+        state.navObserver.disconnect();
+        state.navObserver = null;
       }
+      if (!('IntersectionObserver' in window) || navItems.length < 2) return;
 
-      const visible =
-        state.activeRankFilter === 'all'
-          ? rankings
-          : [rankings[Number(state.activeRankFilter)]].filter(Boolean);
+      state.navObserver = new IntersectionObserver(
+        (entries) => {
+          const visible = entries.find((e) => e.isIntersecting);
+          if (!visible) return;
+          const id = visible.target.id;
+          el.dashNav.querySelectorAll('.nav-pill').forEach((btn) => {
+            btn.classList.toggle('active', btn.dataset.jump === id);
+          });
+        },
+        { rootMargin: '-120px 0px -65% 0px', threshold: 0.05 }
+      );
 
-      el.rankingsWrap.innerHTML = visible
-        .map(
-          (grp) => `
-          <div class="table-card">
-            <div class="table-card-head">
-              <span class="table-card-title">${esc(grp.group)}</span>
-              <span class="mono-tag">${(grp.items || []).length}</span>
-            </div>
-            <div class="table-scroll">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>Categoría</th>
-                    <th>Referente</th>
-                    <th>Por qué importa</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  ${(Array.isArray(grp.items) ? grp.items : [])
-                    .map(
-                      (r) => `
-                      <tr>
-                        <td class="td-label">${esc(r.label)}</td>
-                        <td class="td-value">${esc(r.value)}</td>
-                        <td class="td-note">${esc(r.note || '—')}</td>
-                      </tr>
-                    `
-                    )
-                    .join('')}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        `
-        )
-        .join('');
+      navItems.forEach((n) => {
+        const target = document.getElementById(n.id);
+        if (target) state.navObserver.observe(target);
+      });
     }
 
     function renderVocabulary(vocab) {
@@ -522,7 +886,7 @@
           (v) => `
           <div class="vocab-mini-card">
             <span class="vocab-active-term">${esc(v.term)}</span>
-            <p class="fund-detail">${esc(v.meaning)}</p>
+            <p class="guide-detail">${esc(v.meaning)}</p>
           </div>
         `
         )
@@ -531,46 +895,53 @@
 
     function serializeDossierToText(record) {
       const b = record.briefing || {};
-      const lines = [`EXPERT · ${b.topic || record.topic}`, '', b.elevator_pitch || '', ''];
+      const lines = [
+        `EXPERT · ${b.topic || record.topic}`,
+        b.as_of ? `(${b.as_of})` : '',
+        '',
+        b.elevator_pitch || '',
+        '',
+      ];
 
-      if (b.highlights?.length) {
-        lines.push('— CLAVES —');
-        b.highlights.forEach((h) => lines.push(`• ${h.label}: ${h.value}`));
+      if (b.pulse_cards?.length) {
+        lines.push('— PULSO ACTUAL —');
+        b.pulse_cards.forEach((p) => lines.push(`• ${p.label}: ${p.value}${p.sub ? ` (${p.sub})` : ''}`));
         lines.push('');
       }
+
+      (b.sections || []).forEach((sec) => {
+        lines.push(`— ${(sec.title || '').toUpperCase()} —`);
+        if (sec.type === 'releases') {
+          (sec.items || []).forEach((it) => lines.push(`• ${it.slot}: ${it.title} (${it.date || ''})`));
+        } else if (sec.type === 'scoreboard') {
+          (sec.items || []).forEach((it) => lines.push(`• ${it.left} ${it.score} ${it.right} (${it.tag || ''})`));
+        } else if (sec.type === 'table') {
+          if (sec.columns?.length) lines.push(sec.columns.join(' | '));
+          (sec.rows || []).forEach((r) => lines.push((r || []).join(' | ')));
+        } else if (sec.type === 'carousel') {
+          (sec.items || []).forEach((it) => lines.push(`• [${it.group || ''} ${it.year || ''}] ${it.title} — ${it.detail || ''}`));
+        } else if (sec.type === 'roster') {
+          (sec.items || []).forEach((it) => lines.push(`• ${it.name} (${it.role || it.group || ''}): ${it.detail || ''}`));
+        } else if (sec.type === 'spotlights') {
+          (sec.items || []).forEach((it) => lines.push(`• ${it.label}: ${it.value} — ${it.detail || ''}`));
+        } else if (sec.type === 'guide') {
+          (sec.groups || []).forEach((g) => {
+            lines.push(`  [${g.title}]`);
+            (g.items || []).forEach((it) => lines.push(`  - ${it.term}: ${it.detail}`));
+          });
+        }
+        lines.push('');
+      });
+
       if (b.icebreakers?.length) {
         lines.push('— ROMPER EL HIELO —');
         b.icebreakers.forEach((i) => lines.push(`• "${i.line}"`));
-        lines.push('');
-      }
-      if (b.smart_questions?.length) {
-        lines.push('— PREGUNTAS INTELIGENTES —');
-        b.smart_questions.forEach((q) => lines.push(`• ${q}`));
-        lines.push('');
-      }
-      if (b.rankings?.length) {
-        b.rankings.forEach((g) => {
-          lines.push(`— ${g.group.toUpperCase()} —`);
-          (g.items || []).forEach((r) => lines.push(`• ${r.label}: ${r.value}${r.note ? ` (${r.note})` : ''}`));
-          lines.push('');
-        });
-      }
-      if (b.fundamentals?.length) {
-        b.fundamentals.forEach((f) => {
-          lines.push(`— ${f.title.toUpperCase()} —`);
-          (f.items || []).forEach((it) => lines.push(`• ${it.term}: ${it.detail}`));
-          lines.push('');
-        });
-      }
-      if (b.vocabulary?.length) {
-        lines.push('— VOCABULARIO —');
-        b.vocabulary.forEach((v) => lines.push(`• ${v.term}: ${v.meaning}`));
       }
       return lines.join('\n').trim();
     }
 
     // -----------------------------------------------------------------------
-    // Generate Briefing & Follow-up Coach
+    // Async 2-Stage Live-Grounded Briefing Generation + Follow-up Coach
     // -----------------------------------------------------------------------
     async function generateBriefing(overrideTopic) {
       if (typeof overrideTopic === 'string' && overrideTopic.trim()) {
@@ -591,8 +962,9 @@
       startLoader(topic);
 
       try {
-        const resp = await fetchWithRetry(
-          `${API_BASE}/api/expert`,
+        // 1. Start async job on Render so iOS Safari never hits 60s timeout
+        const startResp = await fetchWithRetry(
+          `${API_BASE}/api/expert/jobs`,
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -604,14 +976,47 @@
             signal: controller.signal,
           },
           () => {
-            el.loaderStageTitle.textContent = 'Activando el servidor...';
-            el.loaderStageSub.textContent = 'Despertando el motor en la nube. Reintentando automáticamente...';
+            updateLoaderStage(
+              10,
+              'Activando el servidor...',
+              'Despertando el motor en la nube. Reintentando automáticamente...'
+            );
           }
         );
 
-        const data = await resp.json().catch(() => ({}));
-        if (!resp.ok || !data.ok || !data.briefing) {
-          throw new Error(data?.detail || `No se pudo generar el briefing (HTTP ${resp.status}).`);
+        const startData = await startResp.json().catch(() => ({}));
+        if (!startResp.ok || !startData.ok || !startData.job_id) {
+          throw new Error(startData?.detail || `No se pudo iniciar el briefing (HTTP ${startResp.status}).`);
+        }
+
+        const jobId = startData.job_id;
+        let finalResult = null;
+
+        // 2. Poll real server progress every 850ms
+        for (let tick = 0; tick < 180; tick++) {
+          await sleep(850, controller.signal);
+          const pollResp = await fetchWithRetry(
+            `${API_BASE}/api/expert/jobs/${encodeURIComponent(jobId)}`,
+            { method: 'GET', cache: 'no-store', signal: controller.signal }
+          );
+          const pollData = await pollResp.json().catch(() => ({}));
+          if (!pollResp.ok || !pollData.ok) {
+            throw new Error(pollData?.detail || 'Se perdió la conexión con el trabajo.');
+          }
+
+          updateLoaderStage(pollData.progress, pollData.stage_title, pollData.stage_sub);
+
+          if (pollData.status === 'done' && pollData.result?.briefing) {
+            finalResult = pollData.result;
+            break;
+          }
+          if (pollData.status === 'error') {
+            throw new Error(pollData.error || 'No se pudo generar el briefing.');
+          }
+        }
+
+        if (!finalResult) {
+          throw new Error('El briefing tardó más de lo esperado. Intenta de nuevo.');
         }
 
         await finishLoader(true);
@@ -620,7 +1025,7 @@
             id: Date.now(),
             topic,
             depth: state.depth,
-            briefing: data.briefing,
+            briefing: finalResult.briefing,
             createdAt: new Date().toISOString(),
           },
           true
@@ -652,7 +1057,7 @@
 
       const modelBubble = document.createElement('div');
       modelBubble.className = 'chat-msg model';
-      modelBubble.textContent = 'Pensando respuesta...';
+      modelBubble.textContent = 'Buscando dato actualizado...';
       el.coachLog.appendChild(modelBubble);
 
       try {
@@ -769,7 +1174,43 @@
       if (state.abortController) state.abortController.abort();
     });
 
-    // Carousel scroll sync for pagination dots
+    // Sticky Quick-Jump Navigation
+    el.dashNav.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-jump]');
+      if (!btn) return;
+      const target = document.getElementById(btn.dataset.jump);
+      if (target) {
+        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        el.dashNav.querySelectorAll('.nav-pill').forEach((p) => p.classList.toggle('active', p === btn));
+        haptic(8);
+      }
+    });
+
+    // Delegated interactive controls inside polymorphic dynamic widgets
+    el.dynamicSections.addEventListener('click', (e) => {
+      const groupBtn = e.target.closest('[data-wgroup]');
+      if (groupBtn) {
+        const secIdx = Number(groupBtn.dataset.wsec);
+        const ws = state.widgetState[secIdx] || { group: 'all', view: 'carousel' };
+        ws.group = groupBtn.dataset.wgroup || 'all';
+        state.widgetState[secIdx] = ws;
+        rerenderSection(secIdx);
+        haptic(8);
+        return;
+      }
+
+      const viewBtn = e.target.closest('[data-wview]');
+      if (viewBtn) {
+        const secIdx = Number(viewBtn.dataset.wview);
+        const ws = state.widgetState[secIdx] || { group: 'all', view: 'carousel' };
+        ws.view = ws.view === 'list' ? 'carousel' : 'list';
+        state.widgetState[secIdx] = ws;
+        rerenderSection(secIdx);
+        haptic(8);
+      }
+    });
+
+    // Icebreakers carousel scroll dots & copy
     el.iceCarousel.addEventListener('scroll', () => {
       const slides = el.iceCarousel.children;
       if (!slides.length) return;
@@ -803,14 +1244,6 @@
         await navigator.clipboard.writeText(q);
         toast('Pregunta copiada');
       } catch (_) {}
-    });
-
-    el.rankFilterRail.addEventListener('click', (e) => {
-      const chip = e.target.closest('[data-rfilter]');
-      if (!chip || !state.current) return;
-      state.activeRankFilter = chip.dataset.rfilter || 'all';
-      renderRankings(state.current.briefing?.rankings || []);
-      haptic(8);
     });
 
     el.vocabChips.addEventListener('click', (e) => {
@@ -858,6 +1291,7 @@
     });
 
     el.newTopicBtn.addEventListener('click', () => {
+      document.body.classList.remove('has-dashboard');
       el.dashboard.classList.add('hidden');
       el.topicInput.value = '';
       el.clearTopicBtn.classList.add('hidden');

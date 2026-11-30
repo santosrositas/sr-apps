@@ -21,6 +21,7 @@ import subprocess
 import tempfile
 import time
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Literal, Optional
 from urllib.parse import parse_qs, urlparse
@@ -1043,7 +1044,7 @@ async def chat_about_video(
 
 
 # ---------------------------------------------------------------------------
-# App 02 · Expert — Instant Briefing Dossier & Conversation Coach
+# App 02 · Expert v2 — Live Web-Grounded Dynamic Dashboard Engine
 # ---------------------------------------------------------------------------
 class ExpertRequest(BaseModel):
     topic: str = Field(..., min_length=2, max_length=240)
@@ -1059,95 +1060,157 @@ class ExpertChatRequest(BaseModel):
     model: Optional[str] = None
 
 
-def build_expert_prompt(topic: str, depth: str, context: Optional[str]) -> str:
-    depth_guidance = {
+def _today_es() -> str:
+    tz_mx = timezone(timedelta(hours=-6))
+    now = datetime.now(tz_mx)
+    months = [
+        "enero", "febrero", "marzo", "abril", "mayo", "junio",
+        "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre",
+    ]
+    return f"{now.day} de {months[now.month - 1]} de {now.year}"
+
+
+def _extract_grounding_sources(data: dict[str, Any]) -> list[dict[str, str]]:
+    candidates = data.get("candidates") or []
+    if not candidates:
+        return []
+    meta = candidates[0].get("groundingMetadata") or {}
+    chunks = meta.get("groundingChunks") or []
+    sources: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for ch in chunks:
+        web = ch.get("web") or {}
+        url = (web.get("uri") or "").strip()
+        title = (web.get("title") or "").strip()
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        if not title:
+            title = urlparse(url).netloc or "Fuente web"
+        sources.append({"title": title[:80], "url": url})
+        if len(sources) >= 6:
+            break
+    return sources
+
+
+def build_expert_research_prompt(topic: str, depth: str, today_str: str) -> str:
+    return (
+        f"HOY ES {today_str}. Usa Google Search para investigar información REAL, VERIFICADA y "
+        f"TOTALMENTE ACTUALIZADA A HOY ({today_str}) sobre el tema: \"{topic.strip()}\".\n\n"
+        "REGLAS ESTRICTAS DE ACTUALIDAD:\n"
+        f"- Verifica siempre qué está ocurriendo HOY ({today_str}). NUNCA des datos viejos de años pasados como si fueran actuales.\n"
+        "- Si un torneo, temporada, película, serie, álbum, modelo de IA o indicador económico cambió recientemente, busca el dato más reciente.\n\n"
+        "INVESTIGA LO OBVIO Y FUNDAMENTAL SEGÚN EL TIPO DE TEMA:\n"
+        "1. **Si es una liga o deporte (ej. Fútbol Mexicano / Liga MX, Premier League, Champions, NBA, NFL, F1, MLB):**\n"
+        "   - Torneo o temporada ACTUAL en curso (o recién concluida si está en pausa) con fecha exacta.\n"
+        "   - TABLA GENERAL ACTUAL completa (idealmente los 18 equipos en Liga MX o top 12-16) con Posición, Equipo, PJ, G, E, P, Puntos.\n"
+        "   - ÚLTIMOS RESULTADOS reales de la jornada o Liguilla/playoffs más reciente (con marcadores exactos y jornada/fase).\n"
+        "   - TABLA DE GOLEO / líderes estadísticos actuales, CAMPEÓN VIGENTE, MEJOR EQUIPO ACTUAL, MEJOR JUGADOR ACTUAL y MEJOR DT ACTUAL.\n"
+        "   - Lista completa de los equipos participantes (los 18 clubes en Liga MX con ciudad/apodo/títulos).\n"
+        "   - SECCIÓN HISTÓRICA separada: clubes más ganadores con número exacto de títulos, máximos goleadores históricos, mejores jugadores/porteros/DTs históricos y clásicos.\n"
+        "2. **Si es un universo cinematográfico, franquicia o saga (ej. Marvel MCU, Star Wars, DC, Harry Potter, anime):**\n"
+        "   - ÚLTIMA PELÍCULA estrenada (título + mes/año), ÚLTIMA SERIE estrenada (título + mes/año), PRÓXIMA PELÍCULA (título + fecha de estreno) y PRÓXIMA SERIE (título + fecha).\n"
+        "   - LISTA COMPLETA Y CRONOLÓGICA DE TODAS LAS PELÍCULAS separadas por FASE (en Marvel MCU: TODAS las películas de Fase 1, Fase 2, Fase 3, Fase 4, Fase 5 y Fase 6 con año, director/protagonista y por qué importa; no omitas películas principales).\n"
+        "   - Series clave actuales y de Disney+/streaming por fase.\n"
+        "   - LISTADO AMPLIO DE SUPERHÉROES Y VILLANOS clave agrupados por facción (Vengadores originales, Nueva generación, Mutantes/X-Men, Cuatro Fantásticos, Guardianes/Cósmicos, Villanos icónicos) con actor y rol.\n"
+        "   - Récords históricos (películas más taquilleras, hitos de la saga).\n"
+        "3. **Si es Economía, Finanzas, Mercados o Cripto:**\n"
+        "   - Datos ACTUALES hoy (tasas Fed y Banxico, inflación EE.UU./México, nivel S&P 500, tipo de cambio USD/MXN, activos líderes, noticias macro de esta semana).\n"
+        "   - Empresas/activos/inversionistas referentes actuales e históricos, indicadores esenciales y jerga.\n"
+        "4. **Si es AI, Fotografía, Música/Artistas, Películas/Cine, Lectura/Libros o cualquier otro tema:**\n"
+        "   - Estado ACTUAL hoy (últimos lanzamientos/modelos/discos/películas, próximos estrenos/eventos, líderes actuales con cifras reales).\n"
+        "   - Catálogo completo o representativo agrupado por eras/categorías/fases.\n"
+        "   - Directorio de figuras/artistas/autores/marcas clave.\n"
+        "   - Sección HISTÓRICA (clásicos, récords, pioneros) + bases técnicas/reglas + vocabulario + debates.\n\n"
+        f"Nivel de detalle: {depth}. Devuelve un dossier de investigación denso, preciso, bien organizado con fechas y cifras exactas."
+    )
+
+
+def build_expert_composer_prompt(
+    topic: str,
+    depth: str,
+    today_str: str,
+    research_text: str,
+) -> str:
+    depth_note = {
         "quick": (
-            "Nivel RÁPIDO (lectura de 60 segundos antes de entrar): "
-            "conciso y de alto impacto; 3 highlights, 3 icebreakers, 3 smart_questions, "
-            "2 tablas en rankings (4-6 filas cada una), 2 bloques en fundamentals, 6 términos en vocabulary, "
-            "2 current_pulse, 2 classic_debates, 2 avoid_saying."
+            "Nivel RÁPIDO: 4 pulse_cards, 4-5 sections bien enfocadas (priorizando actualidad y lo indispensable), "
+            "6 términos en vocabulary, 3 icebreakers, 3 smart_questions, 2 classic_debates, 2 avoid_saying."
         ),
         "standard": (
-            "Nivel COMPLETO (equilibrio ágil y sólido): "
-            "4 highlights, 3-4 icebreakers, 4 smart_questions, "
-            "2-3 tablas en rankings (6-8 filas cada una), 2-3 bloques en fundamentals, 8 términos en vocabulary, "
-            "3 current_pulse, 3 classic_debates, 3 avoid_saying."
+            "Nivel COMPLETO: 4-5 pulse_cards, 5-6 sections variadas (actualidad + catálogo/tablas + histórico + guía), "
+            "8 términos en vocabulary, 3-4 icebreakers, 4 smart_questions, 3 classic_debates, 3 avoid_saying."
         ),
         "deep": (
-            "Nivel A FONDO (dossier ejecutivo integral de verdadero experto): "
-            "4 highlights de impacto, 4 icebreakers memorables, 5 smart_questions de nivel interno, "
-            "3 tablas completas en rankings (6 a 8 filas reales en cada tabla, cubriendo referentes históricos, referentes actuales y top exponentes/regiones/categorías del tema), "
-            "3 bloques estructurados en fundamentals (pilares técnicos, reglas/estructura y cómo evaluarlo con ojo experto), "
-            "10 términos clave en vocabulary, 4 puntos en current_pulse, 4 classic_debates y 4 avoid_saying."
+            "Nivel A FONDO (dashboard ejecutivo completo): 4-6 pulse_cards de alto impacto, 6-8 sections ricas y variadas "
+            "(mezclando releases/scoreboard, tablas completas, carruseles filtrables por fase/era, directorio/roster de personajes o equipos, "
+            "spotlights de mejores actuales, sección HISTÓRICA dedicada y guía de bases/reglas), "
+            "10 términos en vocabulary, 4 icebreakers, 5 smart_questions, 4 classic_debates y 4 avoid_saying."
         ),
     }.get(depth, "")
 
-    ctx_line = (
-        f"\nCONTEXTO ADICIONAL: {context.strip()}."
-        if context and context.strip()
-        else ""
-    )
-
     return (
-        "Eres EXPERT, un asesor de inteligencia conversacional de primer nivel. "
-        "Tu misión es preparar en segundos a alguien que NO sabe nada de un tema —cualquiera que sea— "
-        "para que pueda romper el hielo, seguir la plática con seguridad y aportar comentarios que suenen a verdadero conocedor.\n\n"
-        f"TEMA SOLICITADO: {topic.strip()}\n"
-        f"{depth_guidance}{ctx_line}\n\n"
-        "ADAPTACIÓN TOTAL A CUALQUIER TEMA (NO te limites a deportes):\n"
-        "- **Deportes (fútbol, F1, NFL, tenis, NBA, etc.):** en `rankings` incluye referentes históricos y actuales "
-        "(mejor jugador histórico/actual, goleador/récord, portero/posición clave, DT) + mejores equipos actuales e históricos de las 8 ligas/circuitos más importantes; "
-        "en `fundamentals` incluye posiciones y reglas esenciales.\n"
-        "- **Economía y Finanzas:** indicadores clave (inflación, tasas Fed/Banxico, PIB, S&P 500, bonos), economistas e inversionistas referentes "
-        "(Keynes, Friedman, Buffett, Dalio, Powell), activos/instrumentos clave, cómo leer el ciclo económico y jerga financiera real.\n"
-        "- **Fotografía:** maestros históricos y actuales (Cartier-Bresson, Ansel Adams, Leibovitz, McCurry), marcas/sistemas icónicos (Leica, Sony, Canon, Hasselblad, 35mm/medio formato), "
-        "triángulo de exposición (apertura, obturación, ISO), focales clave (24mm, 35mm, 50mm, 85mm) y composición.\n"
-        "- **Inteligencia Artificial (AI):** laboratorios y modelos líderes actuales (Google Gemini, OpenAI, Anthropic, Meta, DeepSeek, xAI), pioneros clave, "
-        "arquitectura esencial (LLMs, razonamiento, agentes, RAG, multimodalidad, tokens) y debates de industria.\n"
-        "- **Lectura / Literatura:** autores imprescindibles por época/región, obras maestras obligadas, géneros/corrientes, premios clave (Nobel, Pulitzer, Booker) y cómo comentar un libro con criterio.\n"
-        "- **Música / Artistas / Películas / Cine:** referentes históricos y actuales por género o era, obras/álbumes/películas fundamentales, directores/productores clave, "
-        "lenguaje técnico (mezcla, masterización, plano secuencia, fotografía, IMAX, A24) y escena actual.\n"
-        "- **Cualquier otro tema (vinos, café, arquitectura, relojes, autos, historia, arte, ciencia, negocios, persona o artista específico):** "
-        "aplica exactamente el mismo rigor con nombres reales, cifras verificables, rankings útiles, fundamentos claros y jerga real.\n\n"
-        "REGLAS DE CALIDAD:\n"
-        "- Español natural, claro, directo y actualizado (año 2026). Cero relleno ni clichés genéricos.\n"
-        "- Cada dato debe ser concreto, escaneable en celular y útil en una conversación real.\n\n"
-        "DEVUELVE EXCLUSIVAMENTE UN OBJETO JSON VÁLIDO con exactamente esta estructura:\n"
+        f"Eres el arquitecto de datos de EXPERT, un dashboard interactivo de nivel editorial (estilo Apple Sports × Bloomberg). "
+        f"HOY ES {today_str}.\n\n"
+        f"TEMA: {topic.strip()}\n"
+        f"{depth_note}\n\n"
+        "USA PRIORITARIAMENTE ESTOS DATOS VERIFICADOS EN VIVO (NO inventes resultados ni fechas distintas si ya aparecen aquí):\n"
+        "--- INICIO DE INVESTIGACIÓN EN VIVO ---\n"
+        f"{research_text[:28000]}\n"
+        "--- FIN DE INVESTIGACIÓN EN VIVO ---\n\n"
+        "DISEÑA UN DASHBOARD DINÁMICO ADAPTADO AL TEMA usando el catálogo de widgets (`sections`). "
+        "Elige los widgets que sean OBVIOS e INDISPENSABLES para este tema:\n"
+        "- Para **Fútbol Mexicano / ligas deportivas**:\n"
+        "  * `pulse_cards`: Torneo actual (`live`), Líder actual, Campeón vigente, Líder de goleo, Mejor jugador actual.\n"
+        "  * Banda `ACTUALIDAD`: (1) widget `table` con la **Tabla General** completa (columnas `[\"#\", \"Equipo\", \"PJ\", \"G\", \"E\", \"P\", \"Pts\"]`, los 18 equipos si es Liga MX, `highlight_top: 6`), "
+        "(2) widget `scoreboard` con **Últimos resultados** reales, (3) widget `table` con **Tabla de Goleo Actual**, "
+        "(4) widget `spotlights` con **Mejor jugador, mejor equipo y mejor DT actuales**, (5) widget `roster` con los **Equipos de la liga** agrupados (ej. Los 4 Grandes, Regios, Históricos, Otros).\n"
+        "  * Banda `HISTÓRICO`: (6) widget `table` con **Más campeonatos en la historia**, (7) widget `spotlights` con **Leyendas y récords históricos**.\n"
+        "  * Banda `GUÍA`: (8) widget `guide` con formato de competencia (Liguilla, Play-In, posiciones y reglas).\n"
+        "- Para **Marvel MCU / universos cinematográficos / sagas**:\n"
+        "  * `pulse_cards`: Última película (`released`), Última serie (`released`), Próxima película (`upcoming`), Próxima serie (`upcoming`), Saga actual (`live`), Películas totales.\n"
+        "  * Banda `ACTUALIDAD`: (1) widget `releases` con **Últimos y próximos estrenos** (Última película, Última serie, Próxima película, Próxima serie y siguientes grandes eventos con fechas exactas), "
+        "(2) widget `spotlights` con el **Estado actual de la saga**.\n"
+        "  * Banda `CATÁLOGO`: (3) widget `carousel` con `group_filter: true` que incluya **TODAS LAS PELÍCULAS DEL MCU** en orden cronológico separadas por `group` (`\"Fase 1\"`, `\"Fase 2\"`, `\"Fase 3\"`, `\"Fase 4\"`, `\"Fase 5\"`, `\"Fase 6\"`), "
+        "(4) widget `carousel` con **Series clave de Disney+** separadas por fase, "
+        "(5) widget `roster` con **Superhéroes y villanos clave** agrupados por facción (`Vengadores`, `Mutantes / X-Men`, `Cuatro Fantásticos`, `Nueva generación`, `Villanos`).\n"
+        "  * Banda `HISTÓRICO`: (6) widget `table` con **Récords y taquilla histórica del MCU**.\n"
+        "  * Banda `GUÍA`: (7) widget `guide` explicando Sagas, Fases, Multiverso y orden para verlas.\n"
+        "- Para **Economía, Finanzas, AI, Fotografía, Música, Artistas, Películas, Lectura o cualquier otro tema**:\n"
+        "  * Usa la combinación más inteligente de `releases` (últimos/próximos lanzamientos o eventos), `table` (tablas con columnas reales y cifras), `carousel` (obras/álbumes/modelos/libros agrupados por era o categoría con `group_filter: true`), `roster` (referentes/artistas/marcas/autores filtrables), `spotlights` (líderes actuales e históricos) y `guide` (bases y reglas), siempre separando claramente `ACTUALIDAD`, `CATÁLOGO` (si aplica), `HISTÓRICO` y `GUÍA`.\n\n"
+        "CATÁLOGO EXACTO DE TIPOS DE WIDGET PERMITIDOS EN `sections`:\n"
+        "1. `type: \"releases\"` -> `items`: `[{\"slot\": \"Última película\", \"title\": \"...\", \"date\": \"Jul 2025\", \"status\": \"released|upcoming|live\", \"detail\": \"1 línea\"}]`\n"
+        "2. `type: \"scoreboard\"` -> `items`: `[{\"tag\": \"J17 · Final\", \"status\": \"final|upcoming|live\", \"left\": \"Equipo A\", \"score\": \"2 - 1\", \"right\": \"Equipo B\", \"note\": \"Dato breve opcional\"}]`\n"
+        "3. `type: \"table\"` -> `columns`: `[\"Col1\", ...]`, `numeric_cols`: `[0, 2, ...]` (índices 0-based de columnas numéricas), `highlight_top`: `0..6`, `rows`: `[[\"...\", \"...\"]]`\n"
+        "4. `type: \"carousel\"` -> `group_filter`: `true|false`, `items`: `[{\"num\": \"01\", \"group\": \"Fase 1\", \"year\": \"2008\", \"title\": \"Iron Man\", \"subtitle\": \"Director · Protagonista\", \"badge\": \"Opcional (ej. Clave)\", \"detail\": \"1-2 líneas\"}]`\n"
+        "5. `type: \"roster\"` -> `items`: `[{\"name\": \"Nombre\", \"group\": \"Categoría/Facción\", \"role\": \"Subtítulo corto\", \"tag\": \"Etiqueta corta\", \"detail\": \"1 línea clave\"}]`\n"
+        "6. `type: \"spotlights\"` -> `items`: `[{\"label\": \"Mejor jugador actual\", \"value\": \"Nombre\", \"meta\": \"Equipo / Dato\", \"detail\": \"Por qué destaca en 1-2 líneas\"}]`\n"
+        "7. `type: \"guide\"` -> `groups`: `[{\"title\": \"Subtítulo\", \"items\": [{\"term\": \"Concepto\", \"detail\": \"Explicación clara\"}]}]`\n\n"
+        "DEVUELVE EXCLUSIVAMENTE UN OBJETO JSON VÁLIDO con esta estructura exacta (en español natural, directo, sin relleno):\n"
         "{\n"
-        '  "topic": "Nombre limpio y bien escrito del tema",\n'
+        '  "topic": "Título limpio del tema",\n'
         '  "category": "Categoría breve (2-3 palabras)",\n'
-        '  "elevator_pitch": "Explicación brillante y clara en 2 frases de qué es y por qué importa.",\n'
-        '  "highlights": [\n'
-        '    {"label": "Etiqueta corta (ej. Referente #1, Clave actual, Dato top, Regla de oro)", "value": "Dato breve y contundente (2-6 palabras)"}\n'
+        f'  "as_of": "Actualizado al {today_str}",\n'
+        '  "elevator_pitch": "Explicación brillante y actualizada en 2 frases.",\n'
+        '  "pulse_cards": [\n'
+        '    {"label": "Etiqueta corta", "value": "Dato contundente", "sub": "Fecha o contexto breve", "status": "live|released|upcoming|record"}\n'
         '  ],\n'
-        '  "icebreakers": [\n'
-        '    {"line": "Frase natural lista para decir en voz alta", "why": "Por qué suena a experto y qué conversación abre"}\n'
-        '  ],\n'
-        '  "smart_questions": ["Pregunta inteligente para lanzarle a un conocedor"],\n'
-        '  "rankings": [\n'
+        '  "sections": [\n'
         '    {\n'
-        '      "group": "Título de la tabla (ej. Referentes clave / Top 8 ligas — Actual / Obras o exponentes top)",\n'
-        '      "items": [\n'
-        '        {"label": "Categoría, liga o rubro", "value": "Nombre(s) exacto(s)", "note": "Razón o dato clave en 1 línea"}\n'
-        '      ]\n'
+        '      "id": "slug_unico",\n'
+        '      "band": "ACTUALIDAD|CATÁLOGO|HISTÓRICO|GUÍA",\n'
+        '      "nav_label": "Etiqueta corta 1-2 palabras para barra de navegación",\n'
+        '      "title": "Título del módulo",\n'
+        '      "subtitle": "Subtítulo breve de 1 línea",\n'
+        '      "type": "releases|scoreboard|table|carousel|roster|spotlights|guide",\n'
+        '      "...campos propios del type elegido..."\n'
         '    }\n'
         '  ],\n'
-        '  "fundamentals": [\n'
-        '    {\n'
-        '      "title": "Apartado esencial (ej. Posiciones clave / Reglas / Pilares técnicos / Cómo entenderlo)",\n'
-        '      "items": [\n'
-        '        {"term": "Concepto clave", "detail": "Explicación cristalina en 1-2 líneas"}\n'
-        '      ]\n'
-        '    }\n'
-        '  ],\n'
-        '  "vocabulary": [\n'
-        '    {"term": "Término de experto", "meaning": "Significado práctico para entenderlo al instante"}\n'
-        '  ],\n'
-        '  "current_pulse": ["Tendencia o suceso actual relevante hoy en este tema"],\n'
-        '  "classic_debates": [\n'
-        '    {"debate": "Debate clásico del tema", "angle": "Ángulo equilibrado e inteligente para opinar"}\n'
-        '  ],\n'
-        '  "avoid_saying": ["Error típico de principiante que conviene evitar"]\n'
+        '  "vocabulary": [{"term": "Término", "meaning": "Significado práctico"}],\n'
+        '  "icebreakers": [{"line": "Frase lista para decir en voz alta", "why": "Por qué suena a experto"}],\n'
+        '  "smart_questions": ["Pregunta inteligente para un conocedor"],\n'
+        '  "classic_debates": [{"debate": "Debate clásico", "angle": "Ángulo inteligente para opinar"}],\n'
+        '  "avoid_saying": ["Error típico de novato"]\n'
         "}"
     )
 
@@ -1173,6 +1236,69 @@ def _parse_json_object(raw: str) -> dict[str, Any]:
     raise ValueError("No se pudo interpretar el JSON estructurado del briefing.")
 
 
+async def call_gemini_grounded_text(
+    api_key: str,
+    model: str,
+    contents: list[dict[str, Any]],
+    timeout_sec: float = 55.0,
+) -> tuple[str, list[dict[str, str]], str]:
+    """Calls Gemini with live Google Search grounding enabled (text mode, no JSON conflict)."""
+    async def _run(target_model: str, use_search: bool) -> tuple[str, list[dict[str, str]]]:
+        url = f"{GEMINI_BASE}/v1beta/models/{target_model}:generateContent"
+        body: dict[str, Any] = {
+            "contents": contents,
+            "generationConfig": {
+                "thinkingConfig": {"thinkingLevel": "LOW"},
+                "maxOutputTokens": 8192,
+            },
+        }
+        if use_search:
+            body["tools"] = [{"google_search": {}}]
+
+        async with httpx.AsyncClient(timeout=timeout_sec) as client:
+            resp = await client.post(
+                url,
+                headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                json=body,
+            )
+        if resp.status_code >= 400:
+            raise HTTPException(
+                status_code=resp.status_code if resp.status_code in (400, 401, 403, 404, 429) else 502,
+                detail=extract_gemini_error(resp, f"Error de Gemini API (HTTP {resp.status_code})."),
+            )
+        data = resp.json()
+        candidates = data.get("candidates") or []
+        if not candidates:
+            raise HTTPException(status_code=502, detail="Gemini no devolvió resultados de investigación.")
+        parts = (candidates[0].get("content") or {}).get("parts") or []
+        text = "\n".join(p.get("text", "") for p in parts if p.get("text") and not p.get("thought")).strip()
+        if not text:
+            raise HTTPException(status_code=502, detail="Respuesta vacía de investigación.")
+        return text, _extract_grounding_sources(data)
+
+    # Try primary model with Google Search -> fallback model with Google Search -> primary without search
+    attempts = [(model, True)]
+    if model != FALLBACK_MODEL:
+        attempts.append((FALLBACK_MODEL, True))
+    attempts.append((model, False))
+
+    last_exc: Optional[Exception] = None
+    for target_model, use_search in attempts:
+        try:
+            text, sources = await _run(target_model, use_search)
+            return text, sources, target_model
+        except HTTPException as exc:
+            if exc.status_code in (401, 403, 429):
+                raise
+            last_exc = exc
+        except Exception as exc:
+            last_exc = exc
+
+    if isinstance(last_exc, HTTPException):
+        raise last_exc
+    raise HTTPException(status_code=502, detail="No se pudo consultar la información actualizada.")
+
+
 async def call_gemini_json(
     api_key: str,
     model: str,
@@ -1184,11 +1310,11 @@ async def call_gemini_json(
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
             "generationConfig": {
                 "responseMimeType": "application/json",
-                "maxOutputTokens": 8192,
+                "maxOutputTokens": 16384,
                 "thinkingConfig": {"thinkingLevel": "LOW"},
             },
         }
-        async with httpx.AsyncClient(timeout=65.0) as client:
+        async with httpx.AsyncClient(timeout=75.0) as client:
             resp = await client.post(
                 url,
                 headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
@@ -1223,21 +1349,126 @@ async def call_gemini_json(
         raise HTTPException(status_code=502, detail="No se pudo estructurar el briefing. Intenta de nuevo.") from exc
 
 
+async def run_expert_pipeline(
+    req: ExpertRequest,
+    api_key: str,
+    on_progress: Optional[Callable[[int, str, str], None]] = None,
+) -> dict[str, Any]:
+    def report(pct: int, title: str, sub: str) -> None:
+        if on_progress:
+            on_progress(pct, title, sub)
+
+    model = resolve_model(req.model)
+    today_str = _today_es()
+
+    # Stage 1: Live Web Search Grounding
+    report(
+        18,
+        "Buscando datos actuales en vivo...",
+        f"Consultando resultados, estrenos y cifras verificadas al {today_str}.",
+    )
+    research_prompt = build_expert_research_prompt(req.topic, req.depth, today_str)
+    research_text, sources, _ = await call_gemini_grounded_text(
+        api_key=api_key,
+        model=model,
+        contents=[{"role": "user", "parts": [{"text": research_prompt}]}],
+        timeout_sec=55.0,
+    )
+
+    # Stage 2: Dynamic Polymorphic Dashboard Composition
+    report(
+        60,
+        "Armando tu dashboard dinámico...",
+        "Estructurando tablas, carruseles, catálogo, histórico y glosario.",
+    )
+    composer_prompt = build_expert_composer_prompt(req.topic, req.depth, today_str, research_text)
+    briefing, used_model = await call_gemini_json(api_key=api_key, model=model, prompt=composer_prompt)
+
+    briefing["as_of"] = briefing.get("as_of") or f"Actualizado al {today_str}"
+    briefing["grounded"] = bool(sources)
+    briefing["sources"] = sources
+
+    report(98, "Briefing listo", "Mostrando tu dashboard actualizado.")
+    return {
+        "ok": True,
+        "model": used_model,
+        "depth": req.depth,
+        "grounded": bool(sources),
+        "as_of": today_str,
+        "briefing": briefing,
+    }
+
+
+@app.post("/api/expert/jobs")
+async def create_expert_job(
+    req: ExpertRequest,
+    x_gemini_key: Optional[str] = Header(default=None),
+) -> dict[str, Any]:
+    """Starts an async 2-stage grounded Expert dashboard job with real server-driven progress."""
+    api_key = resolve_api_key(x_gemini_key)
+    prune_jobs()
+
+    job_id = f"ex_{uuid.uuid4().hex}"
+    JOBS[job_id] = {
+        "id": job_id,
+        "status": "running",
+        "progress": 8,
+        "stage_title": "Analizando el tema...",
+        "stage_sub": "Preparando búsqueda web en tiempo real y estructura del dashboard.",
+        "result": None,
+        "error": None,
+        "created_at": time.time(),
+    }
+
+    async def _worker() -> None:
+        def _update(pct: int, title: str, sub: str) -> None:
+            if job_id in JOBS:
+                JOBS[job_id]["progress"] = pct
+                JOBS[job_id]["stage_title"] = title
+                JOBS[job_id]["stage_sub"] = sub
+
+        try:
+            res = await run_expert_pipeline(req, api_key, on_progress=_update)
+            JOBS[job_id]["status"] = "done"
+            JOBS[job_id]["progress"] = 100
+            JOBS[job_id]["stage_title"] = "Briefing listo"
+            JOBS[job_id]["stage_sub"] = "Mostrando tu dashboard interactivo."
+            JOBS[job_id]["result"] = res
+        except HTTPException as exc:
+            JOBS[job_id]["status"] = "error"
+            JOBS[job_id]["error"] = exc.detail
+        except Exception as exc:
+            JOBS[job_id]["status"] = "error"
+            JOBS[job_id]["error"] = str(exc) or "Error inesperado preparando el briefing."
+
+    asyncio.create_task(_worker())
+    return {"ok": True, "job_id": job_id}
+
+
+@app.get("/api/expert/jobs/{job_id}")
+async def get_expert_job_status(job_id: str) -> dict[str, Any]:
+    job = JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Trabajo no encontrado o expirado.")
+    return {
+        "ok": True,
+        "id": job["id"],
+        "status": job["status"],
+        "progress": job.get("progress", 0),
+        "stage_title": job.get("stage_title", ""),
+        "stage_sub": job.get("stage_sub", ""),
+        "result": job["result"] if job["status"] == "done" else None,
+        "error": job["error"] if job["status"] == "error" else None,
+    }
+
+
 @app.post("/api/expert")
 async def generate_expert_briefing(
     req: ExpertRequest,
     x_gemini_key: Optional[str] = Header(default=None),
 ) -> dict[str, Any]:
     api_key = resolve_api_key(x_gemini_key)
-    model = resolve_model(req.model)
-    prompt = build_expert_prompt(req.topic, req.depth, req.context)
-    briefing, used_model = await call_gemini_json(api_key=api_key, model=model, prompt=prompt)
-    return {
-        "ok": True,
-        "model": used_model,
-        "depth": req.depth,
-        "briefing": briefing,
-    }
+    return await run_expert_pipeline(req, api_key)
 
 
 @app.post("/api/expert/chat")
@@ -1247,6 +1478,7 @@ async def expert_followup_chat(
 ) -> dict[str, Any]:
     api_key = resolve_api_key(x_gemini_key)
     model = resolve_model(req.model)
+    today_str = _today_es()
 
     contents: list[dict[str, Any]] = [
         {
@@ -1254,9 +1486,9 @@ async def expert_followup_chat(
             "parts": [
                 {
                     "text": (
-                        f"Eres EXPERT, un asesor conversacional sobre el tema '{req.topic.strip()}'. "
-                        "Responde en español claro, directo, elegante y útil para alguien que quiere lucirse en una conversación real. "
-                        "Da datos concretos, nombres reales y respuestas fáciles de escanear en celular (sin saludos ni relleno)."
+                        f"HOY ES {today_str}. Eres EXPERT, un asesor conversacional con acceso a búsqueda en vivo sobre '{req.topic.strip()}'. "
+                        "Usa Google Search cuando te pregunten fechas, resultados, tablas, próximos estrenos o datos actuales. "
+                        "Responde en español claro, directo, elegante y fácil de escanear en celular (sin saludos ni relleno)."
                     )
                 }
             ],
@@ -1268,6 +1500,12 @@ async def expert_followup_chat(
 
     contents.append({"role": "user", "parts": [{"text": req.question.strip()}]})
 
-    answer, _ = await call_gemini_generate(api_key=api_key, model=model, contents=contents)
-    return {"ok": True, "answer": answer}
+    answer, sources, _ = await call_gemini_grounded_text(
+        api_key=api_key,
+        model=model,
+        contents=contents,
+        timeout_sec=45.0,
+    )
+    return {"ok": True, "answer": answer, "sources": sources}
+
 
