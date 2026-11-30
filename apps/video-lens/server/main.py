@@ -1616,6 +1616,7 @@ async def _batch_wiki_thumbnails(
                     "titles": "|".join(batch),
                     "prop": "pageimages",
                     "piprop": "thumbnail",
+                    "pilicense": "any",
                     "pithumbsize": str(thumb_size),
                     "redirects": "1",
                     "format": "json",
@@ -1946,19 +1947,21 @@ def _parse_json_object(raw: str) -> dict[str, Any]:
     if text.startswith("```"):
         text = re.sub(r"^```(?:json)?\s*", "", text)
         text = re.sub(r"\s*```$", "", text)
-    try:
-        obj = json.loads(text)
-        if isinstance(obj, dict):
-            return obj
-    except Exception:
-        pass
 
+    candidates = [text]
     start = text.find("{")
     end = text.rfind("}")
     if start != -1 and end > start:
-        obj = json.loads(text[start : end + 1])
-        if isinstance(obj, dict):
-            return obj
+        candidates.append(text[start : end + 1])
+
+    for cand in candidates:
+        for variant in (cand, re.sub(r",(\s*[}\]])", r"\1", cand)):
+            try:
+                obj = json.loads(variant)
+                if isinstance(obj, dict):
+                    return obj
+            except Exception:
+                continue
     raise ValueError("No se pudo interpretar el JSON estructurado del briefing.")
 
 
@@ -1973,7 +1976,7 @@ async def call_gemini_json(
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
             "generationConfig": {
                 "responseMimeType": "application/json",
-                "maxOutputTokens": 16384,
+                "maxOutputTokens": 32768,
                 "thinkingConfig": {"thinkingLevel": "LOW"},
             },
         }
