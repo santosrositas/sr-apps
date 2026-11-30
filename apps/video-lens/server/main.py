@@ -1047,7 +1047,7 @@ async def chat_about_video(
 # ---------------------------------------------------------------------------
 class ExpertRequest(BaseModel):
     topic: str = Field(..., min_length=2, max_length=240)
-    depth: Literal["quick", "standard", "deep"] = "standard"
+    depth: Literal["quick", "standard", "deep"] = "deep"
     context: Optional[str] = Field(default=None, max_length=240)
     model: Optional[str] = None
 
@@ -1062,81 +1062,91 @@ class ExpertChatRequest(BaseModel):
 def build_expert_prompt(topic: str, depth: str, context: Optional[str]) -> str:
     depth_guidance = {
         "quick": (
-            "Nivel RÁPIDO (lectura de 60 segundos antes de entrar a la sala): "
-            "conciso, de alto impacto, 3 frases para romper el hielo, 4 preguntas inteligentes, "
-            "2 bloques clave en rankings (5-8 datos cada uno), 2 bloques en fundamentals, 6 términos en vocabulary."
-        ),
-        "deep": (
-            "Nivel A FONDO (dossier completo de conocedor): "
-            "muy rico en datos reales y precisos; 4 frases para romper el hielo, 5 preguntas inteligentes, "
-            "3 a 4 bloques completos en rankings (incluyendo top 8 regiones/ligas/exponentes cuando aplique), "
-            "3 bloques en fundamentals, 10 términos en vocabulary, 4 debates clásicos, 4 errores a evitar."
+            "Nivel RÁPIDO (lectura de 60 segundos antes de entrar): "
+            "conciso y de alto impacto; 3 highlights, 3 icebreakers, 3 smart_questions, "
+            "2 tablas en rankings (4-6 filas cada una), 2 bloques en fundamentals, 6 términos en vocabulary, "
+            "2 current_pulse, 2 classic_debates, 2 avoid_saying."
         ),
         "standard": (
-            "Nivel ESTÁNDAR (equilibrio perfecto entre profundidad real y lectura ágil en celular): "
-            "3 a 4 frases para romper el hielo, 4 a 5 preguntas inteligentes, "
-            "3 bloques completos en rankings (incluyendo referentes históricos/actuales y top 8 ligas/regiones/categorías cuando aplique), "
-            "2 a 3 bloques en fundamentals (posiciones/reglas/estructura según el tema), "
-            "8 términos en vocabulary, 3 a 4 puntos de actualidad, 3 debates clásicos, 3 errores de novato."
+            "Nivel COMPLETO (equilibrio ágil y sólido): "
+            "4 highlights, 3-4 icebreakers, 4 smart_questions, "
+            "2-3 tablas en rankings (6-8 filas cada una), 2-3 bloques en fundamentals, 8 términos en vocabulary, "
+            "3 current_pulse, 3 classic_debates, 3 avoid_saying."
+        ),
+        "deep": (
+            "Nivel A FONDO (dossier ejecutivo integral de verdadero experto): "
+            "4 highlights de impacto, 4 icebreakers memorables, 5 smart_questions de nivel interno, "
+            "3 tablas completas en rankings (6 a 8 filas reales en cada tabla, cubriendo referentes históricos, referentes actuales y top exponentes/regiones/categorías del tema), "
+            "3 bloques estructurados en fundamentals (pilares técnicos, reglas/estructura y cómo evaluarlo con ojo experto), "
+            "10 términos clave en vocabulary, 4 puntos en current_pulse, 4 classic_debates y 4 avoid_saying."
         ),
     }.get(depth, "")
 
     ctx_line = (
-        f"\nCONTEXTO DE LA CONVERSACIÓN: {context.strip()} (adapta el tono y los rompe-hielo a esta situación)."
+        f"\nCONTEXTO ADICIONAL: {context.strip()}."
         if context and context.strip()
         else ""
     )
 
     return (
         "Eres EXPERT, un asesor de inteligencia conversacional de primer nivel. "
-        "Tu misión es preparar en segundos a alguien que NO sabe nada de un tema para que pueda romper el hielo, "
-        "entender la conversación y aportar comentarios inteligentes con seguridad.\n\n"
+        "Tu misión es preparar en segundos a alguien que NO sabe nada de un tema —cualquiera que sea— "
+        "para que pueda romper el hielo, seguir la plática con seguridad y aportar comentarios que suenen a verdadero conocedor.\n\n"
         f"TEMA SOLICITADO: {topic.strip()}\n"
         f"{depth_guidance}{ctx_line}\n\n"
+        "ADAPTACIÓN TOTAL A CUALQUIER TEMA (NO te limites a deportes):\n"
+        "- **Deportes (fútbol, F1, NFL, tenis, NBA, etc.):** en `rankings` incluye referentes históricos y actuales "
+        "(mejor jugador histórico/actual, goleador/récord, portero/posición clave, DT) + mejores equipos actuales e históricos de las 8 ligas/circuitos más importantes; "
+        "en `fundamentals` incluye posiciones y reglas esenciales.\n"
+        "- **Economía y Finanzas:** indicadores clave (inflación, tasas Fed/Banxico, PIB, S&P 500, bonos), economistas e inversionistas referentes "
+        "(Keynes, Friedman, Buffett, Dalio, Powell), activos/instrumentos clave, cómo leer el ciclo económico y jerga financiera real.\n"
+        "- **Fotografía:** maestros históricos y actuales (Cartier-Bresson, Ansel Adams, Leibovitz, McCurry), marcas/sistemas icónicos (Leica, Sony, Canon, Hasselblad, 35mm/medio formato), "
+        "triángulo de exposición (apertura, obturación, ISO), focales clave (24mm, 35mm, 50mm, 85mm) y composición.\n"
+        "- **Inteligencia Artificial (AI):** laboratorios y modelos líderes actuales (Google Gemini, OpenAI, Anthropic, Meta, DeepSeek, xAI), pioneros clave, "
+        "arquitectura esencial (LLMs, razonamiento, agentes, RAG, multimodalidad, tokens) y debates de industria.\n"
+        "- **Lectura / Literatura:** autores imprescindibles por época/región, obras maestras obligadas, géneros/corrientes, premios clave (Nobel, Pulitzer, Booker) y cómo comentar un libro con criterio.\n"
+        "- **Música / Artistas / Películas / Cine:** referentes históricos y actuales por género o era, obras/álbumes/películas fundamentales, directores/productores clave, "
+        "lenguaje técnico (mezcla, masterización, plano secuencia, fotografía, IMAX, A24) y escena actual.\n"
+        "- **Cualquier otro tema (vinos, café, arquitectura, relojes, autos, historia, arte, ciencia, negocios, persona o artista específico):** "
+        "aplica exactamente el mismo rigor con nombres reales, cifras verificables, rankings útiles, fundamentos claros y jerga real.\n\n"
         "REGLAS DE CALIDAD:\n"
-        "- Responde SIEMPRE en español natural, elegante, directo y actualizado (año 2026), sin relleno ni frases genéricas.\n"
-        "- Da NOMBRES REALES, datos concretos, cifras o referencias verificables que un experto de verdad maneja.\n"
-        "- ADAPTA LOS BLOQUES AL DOMINIO DEL TEMA:\n"
-        "  * Ejemplo DEPORTES (como fútbol): en `rankings` incluye bloques dedicados a: "
-        "(1) Referentes clave (mejores jugadores históricos, mejor jugador actual, mayor goleador histórico, mejor portero histórico y actual, mejor DT histórico y actual), "
-        "(2) Mejor equipo actual por liga (las 8 ligas más importantes del mundo: Premier League, LaLiga, Serie A, Bundesliga, Ligue 1, Brasileirão, Liga MX y Liga Argentina o Eredivisie), "
-        "(3) Mejor equipo histórico de esas mismas 8 ligas. "
-        "Y en `fundamentals` incluye un bloque de Posiciones clave y un bloque de Reglas esenciales.\n"
-        "  * Ejemplo OTROS TEMAS (vinos, Fórmula 1, relojes, cine, arquitectura, café, finanzas, IA, arte, música, gastronomía, NFL, etc.): "
-        "aplica exactamente el mismo nivel de rigor: referentes históricos y actuales, top exponentes por región/categoría/marca, "
-        "cómo funciona / reglas / estructura esencial, vocabulario de experto y debates clásicos.\n\n"
+        "- Español natural, claro, directo y actualizado (año 2026). Cero relleno ni clichés genéricos.\n"
+        "- Cada dato debe ser concreto, escaneable en celular y útil en una conversación real.\n\n"
         "DEVUELVE EXCLUSIVAMENTE UN OBJETO JSON VÁLIDO con exactamente esta estructura:\n"
         "{\n"
         '  "topic": "Nombre limpio y bien escrito del tema",\n'
-        '  "category": "Categoría breve (2-3 palabras, ej. Deporte global, Alta relojería, Enología)",\n'
-        '  "elevator_pitch": "Explicación brillante en 2 frases de qué es y por qué importa.",\n'
+        '  "category": "Categoría breve (2-3 palabras)",\n'
+        '  "elevator_pitch": "Explicación brillante y clara en 2 frases de qué es y por qué importa.",\n'
+        '  "highlights": [\n'
+        '    {"label": "Etiqueta corta (ej. Referente #1, Clave actual, Dato top, Regla de oro)", "value": "Dato breve y contundente (2-6 palabras)"}\n'
+        '  ],\n'
         '  "icebreakers": [\n'
         '    {"line": "Frase natural lista para decir en voz alta", "why": "Por qué suena a experto y qué conversación abre"}\n'
-        "  ],\n"
+        '  ],\n'
         '  "smart_questions": ["Pregunta inteligente para lanzarle a un conocedor"],\n'
         '  "rankings": [\n'
         '    {\n'
-        '      "group": "Nombre del bloque (ej. Referentes clave / Top 8 ligas — Actual / Top 8 ligas — Histórico)",\n'
+        '      "group": "Título de la tabla (ej. Referentes clave / Top 8 ligas — Actual / Obras o exponentes top)",\n'
         '      "items": [\n'
-        '        {"label": "Categoría o liga", "value": "Nombre(s) exacto(s)", "note": "Dato clave breve que respalda por qué"}\n'
-        "      ]\n"
-        "    }\n"
-        "  ],\n"
+        '        {"label": "Categoría, liga o rubro", "value": "Nombre(s) exacto(s)", "note": "Razón o dato clave en 1 línea"}\n'
+        '      ]\n'
+        '    }\n'
+        '  ],\n'
         '  "fundamentals": [\n'
         '    {\n'
-        '      "title": "Nombre del apartado (ej. Posiciones clave / Reglas esenciales / Cómo funciona)",\n'
+        '      "title": "Apartado esencial (ej. Posiciones clave / Reglas / Pilares técnicos / Cómo entenderlo)",\n'
         '      "items": [\n'
-        '        {"term": "Concepto o posición", "detail": "Explicación clara y directa en 1-2 líneas"}\n'
-        "      ]\n"
-        "    }\n"
-        "  ],\n"
+        '        {"term": "Concepto clave", "detail": "Explicación cristalina en 1-2 líneas"}\n'
+        '      ]\n'
+        '    }\n'
+        '  ],\n'
         '  "vocabulary": [\n'
-        '    {"term": "Término o jerga", "meaning": "Significado práctico para entenderlo al instante"}\n'
-        "  ],\n"
-        '  "current_pulse": ["Tema o tendencia actual clave del momento"],\n'
+        '    {"term": "Término de experto", "meaning": "Significado práctico para entenderlo al instante"}\n'
+        '  ],\n'
+        '  "current_pulse": ["Tendencia o suceso actual relevante hoy en este tema"],\n'
         '  "classic_debates": [\n'
-        '    {"debate": "Nombre del debate clásico", "angle": "Ángulo inteligente para opinar sin quedar básico"}\n'
-        "  ],\n"
+        '    {"debate": "Debate clásico del tema", "angle": "Ángulo equilibrado e inteligente para opinar"}\n'
+        '  ],\n'
         '  "avoid_saying": ["Error típico de principiante que conviene evitar"]\n'
         "}"
     )
@@ -1174,10 +1184,11 @@ async def call_gemini_json(
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
             "generationConfig": {
                 "responseMimeType": "application/json",
+                "maxOutputTokens": 8192,
                 "thinkingConfig": {"thinkingLevel": "LOW"},
             },
         }
-        async with httpx.AsyncClient(timeout=55.0) as client:
+        async with httpx.AsyncClient(timeout=65.0) as client:
             resp = await client.post(
                 url,
                 headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
