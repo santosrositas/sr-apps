@@ -1173,23 +1173,40 @@ class _WikiTableTextParser(HTMLParser):
 def _detect_espn_league(topic: str) -> Optional[tuple[str, str, str]]:
     t_norm = _norm_key(topic)
     rules = [
+        (("liga mx femenil", "futbol mexicano femenil"), ("soccer", "mex.w.1", "Liga MX Femenil")),
         (("futbol mexicano", "liga mx", "ligamx", "clausura", "apertura", "futbol de mexico"), ("soccer", "mex.1", "Liga MX")),
-        (("premier league", "futbol ingles"), ("soccer", "eng.1", "Premier League")),
-        (("la liga", "laliga", "futbol espanol"), ("soccer", "esp.1", "LaLiga")),
-        (("champions", "ucl"), ("soccer", "uefa.champions", "UEFA Champions League")),
-        (("serie a", "futbol italiano"), ("soccer", "ita.1", "Serie A")),
+        (("premier league", "futbol ingles", "futbol de inglaterra"), ("soccer", "eng.1", "Premier League")),
+        (("la liga", "laliga", "futbol espanol", "futbol de espana"), ("soccer", "esp.1", "LaLiga")),
+        (("champions", "ucl", "orejona"), ("soccer", "uefa.champions", "UEFA Champions League")),
+        (("serie a", "futbol italiano", "calcio"), ("soccer", "ita.1", "Serie A")),
         (("bundesliga", "futbol aleman"), ("soccer", "ger.1", "Bundesliga")),
         (("ligue 1", "futbol frances"), ("soccer", "fra.1", "Ligue 1")),
-        (("mls",), ("soccer", "usa.1", "MLS")),
+        (("mls", "major league soccer"), ("soccer", "usa.1", "MLS")),
+        (("libertadores", "copa libertadores"), ("soccer", "conmebol.libertadores", "Copa Libertadores")),
+        (("mundial", "world cup", "copa del mundo", "fifa"), ("soccer", "fifa.world", "Copa Mundial FIFA")),
+        (("wnba",), ("basketball", "wnba", "WNBA")),
         (("nba", "basquetbol", "baloncesto"), ("basketball", "nba", "NBA")),
-        (("nfl", "futbol americano"), ("football", "nfl", "NFL")),
-        (("mlb", "beisbol"), ("baseball", "mlb", "MLB")),
-        (("formula 1", "f1"), ("racing", "f1", "Formula 1")),
+        (("nfl", "futbol americano", "super bowl"), ("football", "nfl", "NFL")),
+        (("mlb", "beisbol", "grandes ligas"), ("baseball", "mlb", "MLB")),
+        (("nhl", "hockey"), ("hockey", "nhl", "NHL")),
+        (("formula 1", "f1", "automovilismo"), ("racing", "f1", "Formula 1")),
+        (("ufc", "mma", "artes marciales mixtas"), ("mma", "ufc", "UFC")),
+        (("tenis", "atp", "grand slam", "wimbledon", "roland garros"), ("tennis", "atp", "ATP Tennis")),
+        (("golf", "pga", "masters"), ("golf", "pga", "PGA Tour")),
     ]
     for keywords, target in rules:
         if any(k in t_norm for k in keywords):
             return target
     return None
+
+
+def _is_general_football(topic: str) -> bool:
+    t_norm = _norm_key(topic)
+    if _detect_espn_league(topic) is not None:
+        return False
+    if "americano" in t_norm or "nfl" in t_norm or "college" in t_norm:
+        return False
+    return any(tok in t_norm.split() for tok in ("futbol", "soccer", "balompie")) or t_norm in ("futbol", "soccer")
 
 
 def _register_team_logo(logos: dict[str, str], team_obj: dict[str, Any]) -> None:
@@ -1214,7 +1231,7 @@ def _register_team_logo(logos: dict[str, str], team_obj: dict[str, Any]) -> None
         if k and len(k) >= 3:
             logos[k] = logo_url
 
-    # Common Liga MX aliases so Spanish club names always match ESPN PNG crests
+    # Common Spanish club aliases so Spanish club names always match ESPN PNG crests
     dn = _norm_key(team_obj.get("displayName") or "")
     aliases: dict[str, list[str]] = {
         "guadalajara": ["chivas", "chivas de guadalajara", "club deportivo guadalajara"],
@@ -1235,6 +1252,14 @@ def _register_team_logo(logos: dict[str, str], team_obj: dict[str, Any]) -> None
         "puebla": ["club puebla", "la franja"],
         "necaxa": ["club necaxa", "rayos"],
         "queretaro": ["gallos blancos", "queretaro fc"],
+        "paris saint-germain": ["psg", "paris saint germain", "paris sg"],
+        "bayern munich": ["bayern", "bayern munich", "fc bayern"],
+        "barcelona": ["fc barcelona", "barca", "barcelona"],
+        "real madrid": ["real madrid", "real madrid cf"],
+        "manchester city": ["man city", "manchester city"],
+        "manchester united": ["man united", "manchester united"],
+        "inter": ["inter de milan", "inter milan", "internazionale"],
+        "ac milan": ["milan", "ac milan"],
     }
     for base, alts in aliases.items():
         if base in dn:
@@ -1373,6 +1398,89 @@ async def _fetch_espn_sports(
     return "\n".join(parts), sources, entity_logos, league_logo
 
 
+async def _fetch_world_football_snapshot() -> tuple[str, list[dict[str, str]], dict[str, str], str]:
+    """Fetches live Top-8 world football league leaders + official club crests + Champions scores in parallel."""
+    top_leagues = [
+        ("eng.1", "Premier League (Inglaterra)"),
+        ("esp.1", "LaLiga (España)"),
+        ("ita.1", "Serie A (Italia)"),
+        ("ger.1", "Bundesliga (Alemania)"),
+        ("fra.1", "Ligue 1 (Francia)"),
+        ("mex.1", "Liga MX (México)"),
+        ("uefa.champions", "UEFA Champions League"),
+        ("usa.1", "MLS (EE. UU.)"),
+    ]
+    parts: list[str] = ["=== PANORAMA EN VIVO DEL FÚTBOL MUNDIAL (TOP 8 LIGAS · ESPN) ==="]
+    sources: list[dict[str, str]] = []
+    entity_logos: dict[str, str] = {}
+
+    async with httpx.AsyncClient(
+        timeout=10.0,
+        headers={"User-Agent": BROWSER_UA, "Accept": "application/json"},
+        follow_redirects=True,
+    ) as client:
+        standings_tasks = [
+            client.get(f"https://site.api.espn.com/apis/v2/sports/soccer/{code}/standings")
+            for code, _ in top_leagues
+        ]
+        ucl_sb = client.get("https://site.api.espn.com/apis/site/v2/sports/soccer/uefa.champions/scoreboard")
+        resps = await asyncio.gather(*standings_tasks, ucl_sb, return_exceptions=True)
+
+    got_any = False
+    for (code, label), resp in zip(top_leagues, resps[:-1]):
+        if not isinstance(resp, httpx.Response) or resp.status_code != 200:
+            continue
+        try:
+            sd = resp.json()
+            groups = sd.get("children") or ([sd] if sd.get("standings") else [])
+            entries = []
+            for grp in groups:
+                ents = (grp.get("standings") or {}).get("entries") or []
+                if ents:
+                    entries = ents
+                    break
+            if not entries:
+                continue
+            got_any = True
+            top3 = []
+            for idx, entry in enumerate(entries[:6], start=1):
+                team_obj = entry.get("team") or {}
+                _register_team_logo(entity_logos, team_obj)
+                if idx <= 3:
+                    st = {s.get("name"): s.get("displayValue") for s in (entry.get("stats") or [])}
+                    top3.append(f"#{idx} {team_obj.get('displayName','?')} ({st.get('points','-')} pts, PJ:{st.get('gamesPlayed','-')})")
+            if top3:
+                parts.append(f"- {label}: " + " | ".join(top3))
+        except Exception:
+            continue
+
+    ucl_resp = resps[-1]
+    if isinstance(ucl_resp, httpx.Response) and ucl_resp.status_code == 200:
+        try:
+            events = (ucl_resp.json().get("events") or [])[:8]
+            if events:
+                parts.append("\n[MARCADORES RECIENTES CHAMPIONS LEAGUE]")
+                for ev in events:
+                    comp = (ev.get("competitions") or [{}])[0]
+                    comps = comp.get("competitors") or []
+                    if len(comps) < 2:
+                        continue
+                    home = next((c for c in comps if c.get("homeAway") == "home"), comps[0])
+                    away = next((c for c in comps if c.get("homeAway") == "away"), comps[1])
+                    _register_team_logo(entity_logos, home.get("team") or {})
+                    _register_team_logo(entity_logos, away.get("team") or {})
+                    hn = (home.get("team") or {}).get("shortDisplayName") or ""
+                    an = (away.get("team") or {}).get("shortDisplayName") or ""
+                    st_d = ((ev.get("status") or {}).get("type") or {}).get("shortDetail") or ""
+                    parts.append(f"{(ev.get('date') or '')[:10]} | {hn} {home.get('score','')} - {away.get('score','')} {an} ({st_d})")
+        except Exception:
+            pass
+
+    if got_any:
+        sources.append({"title": "ESPN · Top 8 Ligas del Mundo En Vivo", "url": "https://www.espn.com.mx/futbol/"})
+    return ("\n".join(parts) if got_any else ""), sources, entity_logos, ""
+
+
 async def _fetch_google_news_rss(
     client: httpx.AsyncClient,
     query: str,
@@ -1409,13 +1517,13 @@ async def _fetch_google_news_rss(
 async def _fetch_live_markets_snapshot(
     client: httpx.AsyncClient,
 ) -> tuple[str, list[dict[str, str]]]:
-    """Fetches real-time FX (USD/MXN, EUR/MXN) and crypto (BTC/ETH/SOL) from free no-key APIs."""
+    """Fetches real-time FX (USD/MXN, EUR/MXN, EUR/USD, GBP/USD, JPY) and crypto (BTC/ETH/SOL/XRP) from free APIs."""
     lines = ["=== MERCADOS EN VIVO (TIEMPO REAL) ==="]
     sources: list[dict[str, str]] = []
     fx_task = client.get("https://open.er-api.com/v6/latest/USD")
     crypto_task = client.get(
         "https://api.coingecko.com/api/v3/simple/price",
-        params={"ids": "bitcoin,ethereum,solana", "vs_currencies": "usd", "include_24hr_change": "true"},
+        params={"ids": "bitcoin,ethereum,solana,ripple", "vs_currencies": "usd", "include_24hr_change": "true"},
     )
     resps = await asyncio.gather(fx_task, crypto_task, return_exceptions=True)
 
@@ -1424,29 +1532,154 @@ async def _fetch_live_markets_snapshot(
             rates = resps[0].json().get("rates") or {}
             mxn = rates.get("MXN")
             eur = rates.get("EUR")
+            gbp = rates.get("GBP")
+            jpy = rates.get("JPY")
             if mxn:
                 lines.append(f"- Tipo de cambio USD/MXN hoy: ${mxn:.2f} MXN")
             if mxn and eur:
                 lines.append(f"- Tipo de cambio EUR/MXN hoy: ${(mxn / eur):.2f} MXN")
-            sources.append({"title": "ExchangeRate API · Tipo de cambio", "url": "https://www.banxico.org.mx/"})
+                lines.append(f"- Par EUR/USD hoy: ${(1.0 / eur):.4f} USD")
+            if gbp:
+                lines.append(f"- Par GBP/USD hoy: ${(1.0 / gbp):.4f} USD")
+            if jpy:
+                lines.append(f"- Par USD/JPY hoy: ¥{jpy:.2f} JPY")
+            sources.append({"title": "ExchangeRate API · Divisas en vivo", "url": "https://www.banxico.org.mx/"})
         except Exception:
             pass
 
     if isinstance(resps[1], httpx.Response) and resps[1].status_code == 200:
         try:
             cd = resps[1].json()
-            for cid, label in (("bitcoin", "Bitcoin (BTC)"), ("ethereum", "Ethereum (ETH)"), ("solana", "Solana (SOL)")):
+            for cid, label in (
+                ("bitcoin", "Bitcoin (BTC)"),
+                ("ethereum", "Ethereum (ETH)"),
+                ("solana", "Solana (SOL)"),
+                ("ripple", "XRP"),
+            ):
                 row = cd.get(cid) or {}
                 usd = row.get("usd")
                 chg = row.get("usd_24h_change")
                 if usd is not None:
                     chg_s = f" ({chg:+.1f}% 24h)" if isinstance(chg, (int, float)) else ""
-                    lines.append(f"- {label}: ${usd:,.0f} USD{chg_s}")
-            sources.append({"title": "CoinGecko · Precios en vivo", "url": "https://www.coingecko.com/"})
+                    fmt = f"${usd:,.2f}" if usd < 10 else f"${usd:,.0f}"
+                    lines.append(f"- {label}: {fmt} USD{chg_s}")
+            sources.append({"title": "CoinGecko · Cripto en vivo", "url": "https://www.coingecko.com/"})
         except Exception:
             pass
 
     return ("\n".join(lines) if len(lines) > 1 else ""), sources
+
+
+async def _fetch_itunes_catalog(
+    client: httpx.AsyncClient,
+    topic: str,
+) -> tuple[str, list[dict[str, str]], dict[str, str], str]:
+    """Fetches real albums, release dates & 500x500 covers from free Apple iTunes Search API."""
+    lines = [f"=== CATÁLOGO MUSICAL EN VIVO (APPLE MUSIC / ITUNES · {topic}) ==="]
+    logos: dict[str, str] = {}
+    sources: list[dict[str, str]] = []
+    try:
+        resp = await client.get(
+            "https://itunes.apple.com/search",
+            params={"term": topic.strip(), "entity": "album", "limit": "14", "country": "MX"},
+        )
+        if resp.status_code != 200:
+            return "", [], {}, ""
+        results = resp.json().get("results") or []
+        seen_alb: set[str] = set()
+        for r in results:
+            alb = (r.get("collectionName") or "").strip()
+            art_name = (r.get("artistName") or "").strip()
+            rel = (r.get("releaseDate") or "")[:10]
+            genre = (r.get("primaryGenreName") or "").strip()
+            tracks = r.get("trackCount") or ""
+            art_url = (r.get("artworkUrl100") or "").replace("100x100bb", "500x500bb")
+            if not alb or _norm_key(alb) in seen_alb:
+                continue
+            seen_alb.add(_norm_key(alb))
+            lines.append(f"- {alb} | {art_name} | Lanzamiento: {rel} | Género: {genre} | {tracks} tracks")
+            if art_url:
+                logos[_norm_key(alb)] = art_url
+                clean_alb = re.sub(r"\s*\([^)]*\)\s*", "", alb).strip()
+                if clean_alb:
+                    logos[_norm_key(clean_alb)] = art_url
+        if len(lines) > 1:
+            sources.append({"title": f"Apple Music · Catálogo {topic[:28]}", "url": "https://music.apple.com/"})
+            return "\n".join(lines), sources, logos, ""
+    except Exception:
+        pass
+    return "", [], {}, ""
+
+
+async def _fetch_openlibrary_books(
+    client: httpx.AsyncClient,
+    topic: str,
+) -> tuple[str, list[dict[str, str]], dict[str, str], str]:
+    """Fetches classic & current books + HD covers from free OpenLibrary API."""
+    lines = [f"=== CATÁLOGO EDITORIAL (OPEN LIBRARY · {topic}) ==="]
+    covers: dict[str, str] = {}
+    sources: list[dict[str, str]] = []
+    try:
+        q = "classic world literature novels" if any(k in _norm_key(topic) for k in ("lectura", "literatura", "libros")) else topic.strip()
+        resp = await client.get(
+            "https://openlibrary.org/search.json",
+            params={"q": q, "limit": "14", "fields": "title,author_name,first_publish_year,cover_i"},
+        )
+        if resp.status_code != 200:
+            return "", [], {}, ""
+        docs = resp.json().get("docs") or []
+        for d in docs:
+            title = (d.get("title") or "").strip()
+            author = ((d.get("author_name") or [""])[0] or "").strip()
+            yr = d.get("first_publish_year") or ""
+            cid = d.get("cover_i")
+            if not title:
+                continue
+            lines.append(f"- {title} | {author} ({yr})")
+            if cid:
+                covers[_norm_key(title)] = f"https://covers.openlibrary.org/b/id/{cid}-M.jpg"
+        if len(lines) > 1:
+            sources.append({"title": "Open Library · Catálogo Editorial", "url": "https://openlibrary.org/"})
+            return "\n".join(lines), sources, covers, ""
+    except Exception:
+        pass
+    return "", [], {}, ""
+
+
+def _is_noisy_wiki_title(title: str, query_norm: str) -> bool:
+    tl = _norm_key(title)
+    if any(bad in tl for bad in ("desambiguacion", "disambiguation", "anexo:episodios")):
+        return True
+    if any(tl.startswith(pref) for pref in ("ministerio de ", "ministry of ", "secretaria de ", "departamento de ")):
+        if not any(k in query_norm for k in ("ministerio", "ministry", "secretaria", "gobierno", "peru", "espana", "colombia")):
+            return True
+    return False
+
+
+async def _resolve_en_langlink(client: httpx.AsyncClient, es_title: str) -> str:
+    """Uses Wikipedia's own interwiki langlinks to get the exact canonical English title for any Spanish article."""
+    try:
+        resp = await client.get(
+            "https://es.wikipedia.org/w/api.php",
+            params={
+                "action": "query",
+                "titles": es_title,
+                "prop": "langlinks",
+                "lllang": "en",
+                "redirects": "1",
+                "format": "json",
+            },
+        )
+        if resp.status_code != 200:
+            return ""
+        pages = ((resp.json().get("query") or {}).get("pages") or {}).values()
+        for p in pages:
+            lls = p.get("langlinks") or []
+            if lls and lls[0].get("*"):
+                return str(lls[0]["*"]).strip()
+    except Exception:
+        pass
+    return ""
 
 
 async def _fetch_wiki_page_parsed(
@@ -1491,52 +1724,90 @@ async def _fetch_wiki_page_parsed(
 async def _fetch_wikipedia_context(
     client: httpx.AsyncClient,
     topic: str,
-) -> tuple[str, list[dict[str, str]], dict[str, str]]:
+) -> tuple[str, list[dict[str, str]], dict[str, str], str]:
+    """Returns (context_text, sources, wiki_links, canonical_en_title)."""
     t_norm = _norm_key(topic)
     tz_mx = timezone(timedelta(hours=-6))
     now = datetime.now(tz_mx)
     tasks: list[Any] = []
+    canonical_en = ""
 
     if any(k in t_norm for k in ("mcu", "marvel", "ucm", "avengers", "vengadores")):
+        canonical_en = "Marvel Cinematic Universe"
         tasks.append(_fetch_wiki_page_parsed(client, "en", "List of Marvel Cinematic Universe films", 12000, tables_only=True))
         tasks.append(_fetch_wiki_page_parsed(client, "en", "Marvel Cinematic Universe: Phase Six", 8000, tables_only=True))
         tasks.append(_fetch_wiki_page_parsed(client, "en", "List of Marvel Cinematic Universe television series", 10000, tables_only=True))
     elif any(k in t_norm for k in ("star wars", "guerra de las galaxias")):
+        canonical_en = "Star Wars"
         tasks.append(_fetch_wiki_page_parsed(client, "en", "List of Star Wars films", 10000, tables_only=True))
         tasks.append(_fetch_wiki_page_parsed(client, "en", "List of Star Wars television series", 8000, tables_only=True))
     elif any(k in t_norm for k in ("liga mx", "futbol mexicano", "futbol de mexico", "clausura", "apertura")):
+        canonical_en = "Liga MX"
         torneo = f"Torneo Apertura {now.year} (México)" if now.month >= 7 else f"Torneo Clausura {now.year} (México)"
         tasks.append(_fetch_wiki_page_parsed(client, "es", torneo, 14000, tables_only=False))
         tasks.append(_fetch_wiki_page_parsed(client, "es", "Primera División de México", 6500, tables_only=False))
+    elif _is_general_football(topic):
+        canonical_en = "Association football"
+        tasks.append(_fetch_wiki_page_parsed(client, "en", "2026 FIFA World Cup", 9000, tables_only=False))
+        tasks.append(_fetch_wiki_page_parsed(client, "en", "UEFA Champions League", 7500, tables_only=True))
+        tasks.append(_fetch_wiki_page_parsed(client, "en", "Ballon d'Or", 6500, tables_only=True))
+    elif any(k in t_norm for k in ("inteligencia artificial", "artificial intelligence")) or t_norm in ("ai", "ia"):
+        canonical_en = "Artificial intelligence"
+        tasks.append(_fetch_wiki_page_parsed(client, "en", "Large language model", 8000, tables_only=False))
+        tasks.append(_fetch_wiki_page_parsed(client, "en", "List of large language models", 9000, tables_only=True))
+        tasks.append(_fetch_wiki_page_parsed(client, "en", "Generative artificial intelligence", 6000, tables_only=False))
+    elif any(k in t_norm for k in ("cine", "peliculas", "movies", "film")):
+        canonical_en = "Film"
+        tasks.append(_fetch_wiki_page_parsed(client, "en", f"{now.year} in film", 10000, tables_only=True))
+        tasks.append(_fetch_wiki_page_parsed(client, "en", "List of highest-grossing films", 8000, tables_only=True))
+        tasks.append(_fetch_wiki_page_parsed(client, "en", "98th Academy Awards", 6500, tables_only=False))
     else:
-        # Universal Wikipedia discovery: main ES + main EN + auto-discovered catalog/list/discography/filmography/current-year table
-        async def _discover_and_fetch(lang: str) -> list[tuple[str, Optional[dict[str, str]], dict[str, str]]]:
+        # Universal Wikipedia discovery: find best ES page -> resolve exact EN canonical title via langlinks -> fetch both + catalogs + current year
+        es_title = ""
+        es_list_title = ""
+        try:
+            sr_es = await client.get(
+                "https://es.wikipedia.org/w/api.php",
+                params={"action": "query", "list": "search", "srsearch": topic.strip(), "srlimit": "6", "format": "json"},
+            )
+            if sr_es.status_code == 200:
+                hits_es = ((sr_es.json().get("query") or {}).get("search")) or []
+                clean_es = [h["title"] for h in hits_es if not _is_noisy_wiki_title(h["title"], t_norm)]
+                if clean_es:
+                    es_title = clean_es[0]
+                    for ht in clean_es[1:]:
+                        if any(k in ht.lower() for k in ("anexo:", "discografía", "filmografía", str(now.year))):
+                            es_list_title = ht
+                            break
+        except Exception:
+            pass
+
+        if es_title:
+            canonical_en = await _resolve_en_langlink(client, es_title)
+
+        en_query = canonical_en or topic.strip()
+
+        async def _discover_en() -> list[tuple[str, Optional[dict[str, str]], dict[str, str]]]:
             out: list[tuple[str, Optional[dict[str, str]], dict[str, str]]] = []
             try:
                 sr = await client.get(
-                    f"https://{lang}.wikipedia.org/w/api.php",
-                    params={
-                        "action": "query",
-                        "list": "search",
-                        "srsearch": topic.strip(),
-                        "srlimit": "4",
-                        "format": "json",
-                    },
+                    "https://en.wikipedia.org/w/api.php",
+                    params={"action": "query", "list": "search", "srsearch": en_query, "srlimit": "5", "format": "json"},
                 )
                 if sr.status_code != 200:
                     return out
                 hits = ((sr.json().get("query") or {}).get("search")) or []
-                if not hits:
+                clean_en = [h["title"] for h in hits if not _is_noisy_wiki_title(h["title"], t_norm)]
+                main_en = canonical_en or (clean_en[0] if clean_en else "")
+                if not main_en:
                     return out
-
-                fetch_coros = [_fetch_wiki_page_parsed(client, lang, hits[0]["title"], 7500, tables_only=False)]
-                for h in hits[1:]:
-                    ht = h["title"]
-                    ht_l = ht.lower()
-                    if any(k in ht_l for k in ("list of", "discography", "filmography", "anexo:", "discografía", "filmografía", str(now.year))):
-                        fetch_coros.append(_fetch_wiki_page_parsed(client, lang, ht, 7000, tables_only=True))
+                fetch_coros = [_fetch_wiki_page_parsed(client, "en", main_en, 8000, tables_only=False)]
+                for ht in clean_en:
+                    if ht.lower() == main_en.lower():
+                        continue
+                    if any(k in ht.lower() for k in ("list of", "discography", "filmography", str(now.year))):
+                        fetch_coros.append(_fetch_wiki_page_parsed(client, "en", ht, 7500, tables_only=True))
                         break
-
                 fetched = await asyncio.gather(*fetch_coros, return_exceptions=True)
                 for item in fetched:
                     if isinstance(item, tuple) and item[0]:
@@ -1549,45 +1820,40 @@ async def _fetch_wikipedia_context(
             try:
                 sr = await client.get(
                     "https://en.wikipedia.org/w/api.php",
-                    params={
-                        "action": "query",
-                        "list": "search",
-                        "srsearch": f"{now.year} {topic.strip()}",
-                        "srlimit": "2",
-                        "format": "json",
-                    },
+                    params={"action": "query", "list": "search", "srsearch": f"{now.year} {en_query}", "srlimit": "3", "format": "json"},
                 )
                 if sr.status_code != 200:
                     return []
                 hits = ((sr.json().get("query") or {}).get("search")) or []
                 for h in hits:
-                    if str(now.year) in h["title"]:
-                        res = await _fetch_wiki_page_parsed(client, "en", h["title"], 6500, tables_only=True)
+                    ht = h["title"]
+                    if str(now.year) in ht and not _is_noisy_wiki_title(ht, t_norm):
+                        res = await _fetch_wiki_page_parsed(client, "en", ht, 6500, tables_only=True)
                         return [res] if res[0] else []
             except Exception:
                 pass
             return []
 
-        disc_results = await asyncio.gather(
-            _discover_and_fetch("es"),
-            _discover_and_fetch("en"),
-            _discover_current_year(),
-            return_exceptions=True,
-        )
+        gather_coros: list[Any] = [_discover_en(), _discover_current_year()]
+        if es_title:
+            gather_coros.append(_fetch_wiki_page_parsed(client, "es", es_title, 7500, tables_only=False))
+        if es_list_title:
+            gather_coros.append(_fetch_wiki_page_parsed(client, "es", es_list_title, 7000, tables_only=True))
+
+        disc_results = await asyncio.gather(*gather_coros, return_exceptions=True)
         texts: list[str] = []
         sources: list[dict[str, str]] = []
         wiki_links: dict[str, str] = {}
         seen_titles: set[str] = set()
-        for group in disc_results:
-            if not isinstance(group, list):
-                continue
-            for res in group:
+        for item in disc_results:
+            rows = item if isinstance(item, list) else ([item] if isinstance(item, tuple) else [])
+            for res in rows:
                 if res[0] and res[1] and res[1]["title"] not in seen_titles:
                     seen_titles.add(res[1]["title"])
                     texts.append(res[0])
                     sources.append(res[1])
                     wiki_links.update(res[2])
-        return "\n\n".join(texts), sources, wiki_links
+        return "\n\n".join(texts), sources, wiki_links, canonical_en
 
     results = await asyncio.gather(*tasks, return_exceptions=True)
     texts = []
@@ -1600,7 +1866,7 @@ async def _fetch_wikipedia_context(
                 sources.append(res[1])
             if len(res) > 2 and isinstance(res[2], dict):
                 wiki_links.update(res[2])
-    return "\n\n".join(texts), sources, wiki_links
+    return "\n\n".join(texts), sources, wiki_links, canonical_en
 
 
 async def fetch_live_topic_context(
@@ -1608,10 +1874,11 @@ async def fetch_live_topic_context(
 ) -> tuple[str, list[dict[str, str]], dict[str, str], dict[str, str], str]:
     """Fetches real-time web context + official logos + exact Wikipedia link map in parallel for ANY topic."""
     headers = {
-        "User-Agent": "AppsBySR-Expert/2.0 (https://sr-apps.santosricardomr.workers.dev; contact@sr-apps.dev)",
+        "User-Agent": "AppsBySR-Expert/3.0 (https://sr-apps.santosricardomr.workers.dev; contact@sr-apps.dev)",
         "Accept": "application/json, application/xml, text/xml, */*",
     }
     espn_match = _detect_espn_league(topic)
+    general_football = _is_general_football(topic)
     t_norm = _norm_key(topic)
     tz_mx = timezone(timedelta(hours=-6))
     year_now = datetime.now(tz_mx).year
@@ -1620,25 +1887,56 @@ async def fetch_live_topic_context(
         k in t_norm
         for k in ("economia", "finanzas", "bolsa", "mercados", "inversion", "cripto", "bitcoin", "dolar", "inflacion", "acciones")
     )
+    is_ai = any(k in t_norm for k in ("inteligencia artificial", "artificial intelligence", "llm", "chatgpt", "openai")) or t_norm in ("ai", "ia")
+    is_music = any(
+        k in t_norm
+        for k in ("musica", "artista", "album", "cantante", "banda", "reggaeton", "rock", "pop", "jazz", "hip hop", "bad bunny", "taylor swift", "peso pluma", "kendrick", "weeknd", "billie")
+    )
+    is_books = any(k in t_norm for k in ("lectura", "literatura", "libros", "novela", "escritor", "poesia"))
+    is_cinema = any(k in t_norm for k in ("cine", "pelicula", "peliculas", "series", "oscar", "hollywood"))
 
     async with httpx.AsyncClient(timeout=12.0, headers=headers, follow_redirects=True) as client:
-        coros: list[Any] = [
-            _fetch_google_news_rss(client, topic.strip(), limit=10, lang="es"),
-            _fetch_google_news_rss(client, f"{topic.strip()} {year_now}", limit=8, lang="en"),
-            _fetch_wikipedia_context(client, topic.strip()),
-        ]
-        if is_finance:
-            coros.append(_fetch_live_markets_snapshot(client))
-            coros.append(_fetch_google_news_rss(client, "Fed Banxico tasa interes inflacion S&P 500", limit=6, lang="es"))
-        elif any(k in t_norm for k in ("mcu", "marvel", "ucm")):
-            coros.append(_fetch_google_news_rss(client, f"Marvel Disney Plus series peliculas estrenos {year_now}", limit=8, lang="es"))
-        elif any(k in t_norm for k in ("liga mx", "futbol mexicano")):
-            coros.append(_fetch_google_news_rss(client, "Liga MX tabla general tabla de goleo liguilla", limit=8, lang="es"))
+        # Phase A: Wikipedia first (fast ~0.8s) so we get canonical_en for accurate EN news without cross-language pollution
+        wiki_task = asyncio.create_task(_fetch_wikipedia_context(client, topic.strip()))
+        es_news_task = asyncio.create_task(_fetch_google_news_rss(client, topic.strip(), limit=10, lang="es"))
 
+        extra_tasks: list[Any] = []
         if espn_match:
-            coros.append(_fetch_espn_sports(espn_match[0], espn_match[1], espn_match[2]))
+            extra_tasks.append(_fetch_espn_sports(espn_match[0], espn_match[1], espn_match[2]))
+        elif general_football:
+            extra_tasks.append(_fetch_world_football_snapshot())
+            extra_tasks.append(_fetch_google_news_rss(client, f"Champions League Mundial FIFA futbol {year_now}", limit=8, lang="es"))
 
-        results = await asyncio.gather(*coros, return_exceptions=True)
+        if is_finance:
+            extra_tasks.append(_fetch_live_markets_snapshot(client))
+            extra_tasks.append(_fetch_google_news_rss(client, f"Fed Banxico tasa interes inflacion S&P 500 {year_now}", limit=8, lang="es"))
+        elif is_ai:
+            extra_tasks.append(_fetch_google_news_rss(client, f"OpenAI Gemini Anthropic Claude DeepSeek AI models {year_now}", limit=10, lang="en"))
+            extra_tasks.append(_fetch_google_news_rss(client, f"inteligencia artificial modelos Gemini GPT Claude {year_now}", limit=8, lang="es"))
+        elif any(k in t_norm for k in ("mcu", "marvel", "ucm")):
+            extra_tasks.append(_fetch_google_news_rss(client, f"Marvel Disney Plus series peliculas estrenos {year_now}", limit=8, lang="es"))
+        elif any(k in t_norm for k in ("liga mx", "futbol mexicano")):
+            extra_tasks.append(_fetch_google_news_rss(client, f"Liga MX tabla general tabla de goleo liguilla {year_now}", limit=8, lang="es"))
+        elif is_music:
+            extra_tasks.append(_fetch_itunes_catalog(client, topic.strip()))
+            extra_tasks.append(_fetch_google_news_rss(client, f"Billboard Grammy album gira {topic.strip()} {year_now}", limit=8, lang="es"))
+        elif is_books:
+            extra_tasks.append(_fetch_openlibrary_books(client, topic.strip()))
+        elif is_cinema:
+            extra_tasks.append(_fetch_google_news_rss(client, f"taquilla cine estrenos Oscars {year_now}", limit=8, lang="es"))
+
+        wiki_res, es_news_res = await asyncio.gather(wiki_task, es_news_task, return_exceptions=True)
+
+        canonical_en = ""
+        if isinstance(wiki_res, tuple) and len(wiki_res) >= 4:
+            canonical_en = wiki_res[3] or ""
+
+        en_query = f"{canonical_en or topic.strip()} {year_now}"
+        if general_football:
+            en_query = f"soccer UEFA Champions League FIFA World Cup {year_now}"
+        extra_tasks.append(_fetch_google_news_rss(client, en_query, limit=8, lang="en"))
+
+        extra_results = await asyncio.gather(*extra_tasks, return_exceptions=True)
 
     chunks: list[str] = []
     sources: list[dict[str, str]] = []
@@ -1650,21 +1948,29 @@ async def fetch_live_topic_context(
     def _add_sources(srcs: list[dict[str, str]]) -> None:
         for s in srcs:
             u = s.get("url") or ""
-            if u and u not in seen_urls and len(sources) < 6:
+            if u and u not in seen_urls and len(sources) < 8:
                 seen_urls.add(u)
                 sources.append(s)
 
-    for res in results:
+    all_results = [wiki_res, es_news_res, *extra_results]
+    for res in all_results:
         if not isinstance(res, tuple):
             continue
-        if len(res) == 4:
-            txt, srcs, logos, l_logo = res
-            if txt:
-                chunks.insert(0, txt)
-            _add_sources(srcs)
-            entity_logos.update(logos)
-            if l_logo:
-                hero_logo = l_logo
+        if len(res) == 4 and isinstance(res[2], dict) and isinstance(res[3], str):
+            # Distinguish ESPN/iTunes/OpenLibrary (txt, srcs, logos, hero_logo) vs Wikipedia (txt, srcs, wiki_links, canonical_en)
+            txt, srcs, mapping, fourth = res
+            if txt.startswith("=== WIKIPEDIA"):
+                if txt:
+                    chunks.append(txt)
+                _add_sources(srcs)
+                wiki_links.update(mapping)
+            else:
+                if txt:
+                    chunks.insert(0, txt)
+                _add_sources(srcs)
+                entity_logos.update(mapping)
+                if fourth:
+                    hero_logo = fourth
         elif len(res) == 3:
             txt, srcs, links = res
             if txt:
@@ -1829,12 +2135,17 @@ async def enrich_briefing_images(
 ) -> None:
     """Universally attaches real posters, logos, album covers, club crests, and portraits to ANY topic in ~1-2s."""
     headers = {
-        "User-Agent": "AppsBySR-Expert/2.0 (https://sr-apps.santosricardomr.workers.dev; contact@sr-apps.dev)",
+        "User-Agent": "AppsBySR-Expert/3.0 (https://sr-apps.santosricardomr.workers.dev; contact@sr-apps.dev)",
         "Accept": "application/json",
     }
     t_norm = _norm_key(topic)
     is_music_or_media = any(
-        k in t_norm for k in ("musica", "artista", "album", "cancion", "banda", "cantante", "pelicula", "cine", "serie", "podcast", "bad bunny", "taylor")
+        k in t_norm
+        for k in (
+            "musica", "artista", "album", "cancion", "banda", "cantante",
+            "pelicula", "cine", "serie", "podcast", "bad bunny", "taylor",
+            "rock", "pop", "jazz", "reggaeton", "hip hop", "anime",
+        )
     )
 
     lookups: list[tuple[dict[str, Any], str, str, str, str, str]] = []
@@ -1849,10 +2160,14 @@ async def enrich_briefing_images(
             return wiki_links[kc]
         return clean or label
 
+    def _assign(obj: dict[str, Any], field: str, fit_field: str, img_url: str) -> None:
+        obj[field] = img_url
+        if fit_field and _is_logo_url(img_url):
+            obj[fit_field] = "contain"
+
     # Hero emblem / cover
     if hero_logo:
-        briefing["hero_image"] = hero_logo
-        briefing["hero_image_fit"] = "contain"
+        _assign(briefing, "hero_image", "hero_image_fit", hero_logo)
     else:
         hero_title = (
             "Marvel Cinematic Universe"
@@ -1878,7 +2193,8 @@ async def enrich_briefing_images(
             primary_idx = 1 if (is_rank and len(cols) > 1) else 0
             row_imgs: list[str] = [""] * len(rows)
             sec["row_images"] = row_imgs
-            has_any_logo = False
+            logo_hits = 0
+            missing_rows: list[int] = []
             for r_i, row in enumerate(rows):
                 if not isinstance(row, list) or primary_idx >= len(row):
                     continue
@@ -1886,26 +2202,31 @@ async def enrich_briefing_images(
                 lg = _lookup_logo(val, entity_logos)
                 if lg:
                     row_imgs[r_i] = lg
-                    has_any_logo = True
-            if has_any_logo:
+                    if _is_logo_url(lg):
+                        logo_hits += 1
+                else:
+                    missing_rows.append(r_i)
+            if logo_hits > 0 and not missing_rows:
                 sec["row_image_fit"] = "contain"
-            elif rows and len(rows) <= 18:
+            elif missing_rows and len(rows) <= 20:
                 holder_list: list[dict[str, Any]] = []
-                for r_i, row in enumerate(rows):
+                for r_i in missing_rows:
+                    row = rows[r_i]
                     if isinstance(row, list) and primary_idx < len(row):
                         val = str(row[primary_idx] or "")
                         h = {"_row_idx": r_i}
                         holder_list.append(h)
                         lookups.append((h, "img", "fit", val, _pick_wiki_title(val), f"{val} {topic}"))
                 sec["_img_holders"] = holder_list
-        elif stype in ("releases", "carousel"):
+                if logo_hits > 0:
+                    sec["row_image_fit"] = "contain"
+        elif stype in ("releases", "carousel", "timeline"):
             for it in (sec.get("items") or []):
                 title = it.get("title") or ""
-                sub = it.get("subtitle") or ""
+                sub = it.get("subtitle") or it.get("era") or ""
                 lg = _lookup_logo(title, entity_logos)
                 if lg:
-                    it["image"] = lg
-                    it["image_fit"] = "contain"
+                    _assign(it, "image", "image_fit", lg)
                 else:
                     hint = f"{title} {sub.split('·')[0].strip()}" if sub else f"{title} {topic}"
                     lookups.append((it, "image", "image_fit", title, _pick_wiki_title(title), hint))
@@ -1914,8 +2235,7 @@ async def enrich_briefing_images(
                 name = it.get("name") or ""
                 lg = _lookup_logo(name, entity_logos)
                 if lg:
-                    it["image"] = lg
-                    it["image_fit"] = "contain"
+                    _assign(it, "image", "image_fit", lg)
                 else:
                     lookups.append((it, "image", "image_fit", name, _pick_wiki_title(name), f"{name} {topic}"))
         elif stype == "spotlights":
@@ -1923,18 +2243,12 @@ async def enrich_briefing_images(
                 val = it.get("value") or ""
                 lg = _lookup_logo(val, entity_logos)
                 if lg:
-                    it["image"] = lg
-                    it["image_fit"] = "contain"
+                    _assign(it, "image", "image_fit", lg)
                 else:
                     lookups.append((it, "image", "image_fit", val, _pick_wiki_title(val), f"{val} {topic}"))
 
     if not lookups:
         return
-
-    def _assign(obj: dict[str, Any], field: str, fit_field: str, img_url: str) -> None:
-        obj[field] = img_url
-        if fit_field and _is_logo_url(img_url):
-            obj[fit_field] = "contain"
 
     async with httpx.AsyncClient(timeout=10.0, headers=headers, follow_redirects=True) as client:
         all_titles = [wt for _, _, _, _, wt, _ in lookups]
@@ -1962,7 +2276,7 @@ async def enrich_briefing_images(
                     still_missing.append(entry)
 
         if still_missing:
-            top_fb = still_missing[:24]
+            top_fb = still_missing[:32]
 
             async def _resolve_fallback(entry: tuple[dict[str, Any], str, str, str, str, str]) -> str:
                 _, _, _, label, wt, hint = entry
@@ -2006,81 +2320,106 @@ def build_expert_composer_prompt(
 ) -> str:
     depth_note = {
         "quick": (
-            "Nivel RÁPIDO: 4 pulse_cards, 4-5 sections bien enfocadas (priorizando actualidad y lo indispensable), "
+            "Nivel RÁPIDO: 3 key_takeaways, 4 pulse_cards de máximo impacto, 4-5 sections bien enfocadas "
+            "(priorizando ACTUALIDAD con datos/noticias de hoy y lo indispensable), "
             "6 términos en vocabulary, 3 icebreakers, 3 smart_questions, 2 classic_debates, 2 avoid_saying."
         ),
         "standard": (
-            "Nivel COMPLETO: 4-5 pulse_cards, 5-6 sections variadas (actualidad + catálogo/tablas + histórico + guía), "
-            "8 términos en vocabulary, 3-4 icebreakers, 4 smart_questions, 3 classic_debates, 3 avoid_saying."
+            "Nivel COMPLETO: 3 key_takeaways, 5-6 pulse_cards contundentes, 6-7 sections variadas "
+            "(ACTUALIDAD + CATÁLOGO + HISTÓRICO + GUÍA), "
+            "8 términos en vocabulary, 4 icebreakers, 4 smart_questions, 3 classic_debates, 3 avoid_saying."
         ),
         "deep": (
-            "Nivel A FONDO (dashboard ejecutivo completo): 5-6 pulse_cards de alto impacto, 6-8 sections ricas y variadas "
-            "(mezclando releases/scoreboard, tablas reales, carruseles filtrables por fase/era/categoría, directorio/roster de 12-18 elementos, "
-            "spotlights de referentes actuales, sección HISTÓRICA dedicada y guía práctica), "
-            "10 términos en vocabulary, 4 icebreakers, 5 smart_questions, 4 classic_debates y 4 avoid_saying."
+            "Nivel A FONDO (dossier ejecutivo ultra-completo): 3 key_takeaways brillantes, 6 pulse_cards de máximo impacto, "
+            "7-9 sections muy completas cubriendo TODAS las bandas (ACTUALIDAD, CATÁLOGO, HISTÓRICO, GUÍA): "
+            "incluye tablas completas (8-18 filas), carruseles visuales ricos (10-16 elementos con filtros), "
+            "directorio/roster completo (12-18 referentes/equipos/obras), timeline histórico o roadmap (6-8 hitos), "
+            "radar de noticias recientes (`news` con 4-5 titulares clave de hoy), spotlights de líderes y guía práctica estructurada. "
+            "Conversación completa: 10 vocabulary, 4 icebreakers, 5 smart_questions, 4 classic_debates y 4 avoid_saying."
         ),
     }.get(depth, "")
 
     context_block = (
-        "USA PRIORITARIAMENTE ESTOS DATOS REALES RECIÉN OBTENIDOS EN VIVO (NO contradigas posiciones, marcadores, fechas, precios ni listas reales de aquí; NUNCA recicles fechas retrasadas ni datos de años pasados):\n"
+        "USA PRIORITARIAMENTE ESTOS DATOS REALES RECIÉN OBTENIDOS EN VIVO (NO contradigas posiciones, marcadores, fechas, precios ni listas reales de aquí; "
+        "NUNCA recicles fechas retrasadas ni datos de años pasados; si un evento ya ocurrió antes de hoy, trátalo en pasado con su resultado real):\n"
         "--- INICIO DE DATOS EN VIVO ---\n"
-        f"{live_context[:24000]}\n"
+        f"{live_context[:30000]}\n"
         "--- FIN DE DATOS EN VIVO ---\n\n"
         if live_context.strip()
         else ""
     )
 
     return (
-        f"Eres el arquitecto de datos de EXPERT, un dashboard interactivo visual de primer nivel (estilo Apple Sports × Bloomberg). "
+        f"Eres el arquitecto de conocimiento y diseño editorial de EXPERT, un dashboard interactivo de referencia mundial (estilo Apple Sports × Bloomberg × Criterion). "
         f"HOY ES {today_str}.\n\n"
-        f"REGLA TEMPORAL ESTRICTA: HOY ES {today_str}. Cualquier película, serie, álbum, modelo, partido o evento con fecha ANTERIOR a {today_str} "
-        "YA OCURRIÓ / YA SE ESTRENÓ (status `released` o `final`, NUNCA `upcoming` ni 'Próxima'). "
-        f"SOLO eventos con fecha POSTERIOR a {today_str} son `upcoming` ('Próxima película', 'Próximo álbum', 'Próximo evento').\n\n"
+        f"REGLA TEMPORAL ESTRICTA: HOY ES {today_str}. Cualquier película, serie, álbum, modelo, partido, torneo o evento con fecha ANTERIOR a {today_str} "
+        "YA OCURRIÓ / YA SE ESTRENÓ (status `released` o `final`, NUNCA `upcoming` ni 'Próximo'). "
+        f"SOLO eventos con fecha POSTERIOR a {today_str} llevan status `upcoming`.\n\n"
         f"TEMA: {topic.strip()}\n"
         f"{depth_note}\n\n"
         f"{context_block}"
-        "REGLAS DE CALIDAD UNIVERSAL:\n"
-        "- Cada campo `detail` debe ser de 1 frase corta (máximo 14 palabras) para máxima claridad visual.\n"
-        "- En nombres de obras, películas, discos, cámaras, modelos, clubes y personas usa sus nombres reales y limpios (nuestro motor cargará automáticamente su póster, portada, escudo oficial, logo o retrato real).\n\n"
-        "DISEÑA EL DASHBOARD DINÁMICO OBVIO E INDISPENSABLE SEGÚN EL TIPO DE TEMA:\n"
-        "1. **Deportes / Ligas (Fútbol Mexicano, Premier League, NBA, NFL, F1, etc.):**\n"
-        "   - `ACTUALIDAD`: `table` Tabla General actual completa (18 equipos en Liga MX, `highlight_top: 6`), `scoreboard` Últimos resultados reales, `table` Goleadores/líderes actuales, `spotlights` Mejor jugador/equipo/DT actual, `roster` Todos los clubes agrupados.\n"
-        "   - `HISTÓRICO`: `table` Más títulos/récords históricos + `spotlights` Leyendas y rivalidades.\n"
-        "   - `GUÍA`: `guide` formato, posiciones y reglas.\n"
-        "2. **Cine, Series, Franquicias, Anime o Videojuegos (Marvel MCU, Star Wars, Christopher Nolan, Ghibli, etc.):**\n"
-        "   - `ACTUALIDAD`: `releases` (Última película, Última serie, Próxima película, Próxima serie y próximos eventos con fechas exactas) + `spotlights` estado actual.\n"
-        "   - `CATÁLOGO`: `carousel` (`group_filter: true`) con el catálogo completo agrupado por Fases/Eras (en MCU: Fase 1 a Fase 6), `carousel` series clave, `roster` de 14-18 personajes/héroes/directores agrupados.\n"
-        "   - `HISTÓRICO`: `table` taquilla/premios/récords + `GUÍA`: estructura y orden recomendado.\n"
-        "3. **Música, Artistas o Bandas (Música, Bad Bunny, Taylor Swift, Rock, Jazz, etc.):**\n"
-        "   - `ACTUALIDAD`: `releases` (últimos álbumes/giras y próximos lanzamientos/eventos), `spotlights` escena actual.\n"
-        "   - `CATÁLOGO`: `carousel` (`group_filter: true`) de álbumes imprescindibles agrupados por era/género + `roster` de 12-16 artistas/productores clave.\n"
-        "   - `HISTÓRICO`: `table` discos más influyentes o récords de streams/Grammys + `GUÍA`: géneros, producción y cómo escuchar con criterio.\n"
-        "4. **Economía, Finanzas, Mercados o Cripto:**\n"
-        "   - `ACTUALIDAD`: `pulse_cards` con cifras reales de hoy (tasa Fed, Banxico, inflación, USD/MXN, S&P 500, BTC), `releases` eventos/decisiones clave recientes y próximos, `table` comparativa real de activos/indicadores/empresas líderes.\n"
-        "   - `CATÁLOGO` / `HISTÓRICO`: `roster` de 12-16 economistas, inversionistas e instituciones clave (Fed, Banxico, Buffett, Keynes, Dalio, Powell) + `carousel` de crisis y ciclos económicos históricos.\n"
-        "   - `GUÍA`: cómo leer el ciclo económico, tasas, bonos y bolsas.\n"
-        "5. **Inteligencia Artificial (AI) / Tecnología:**\n"
-        "   - `ACTUALIDAD`: `releases` últimos lanzamientos de modelos y próximos hitos, `table` comparativa de modelos líderes (Gemini, GPT, Claude, Llama, DeepSeek, Grok), `carousel` herramientas/modelos por categoría.\n"
-        "   - `CATÁLOGO` / `HISTÓRICO`: `roster` laboratorios y pioneros (Google DeepMind, OpenAI, Anthropic, NVIDIA, Hinton, Hassabis, Altman) + `table` hitos históricos de la IA.\n"
-        "   - `GUÍA`: LLMs, razonamiento, agentes, multimodalidad y cómo evaluarlos.\n"
-        "6. **Fotografía, Lectura/Libros, Arte, Arquitectura, Gastronomía, Vinos, Autos, Relojes o CUALQUIER otro tema:**\n"
-        "   - `ACTUALIDAD`: novedades, tendencias, premios o lanzamientos recientes (`releases` o `spotlights`).\n"
-        "   - `CATÁLOGO`: `carousel` (`group_filter: true`) con obras maestras, libros, cámaras, autos, estilos o modelos agrupados por categoría/época + `roster` de 12-16 maestros, autores, marcas o referentes filtrables.\n"
-        "   - `HISTÓRICO`: `table` comparativa técnica o récords/hitos históricos + `GUÍA` práctica con las bases y reglas que todo experto domina.\n\n"
-        "CATÁLOGO EXACTO DE TIPOS DE WIDGET PERMITIDOS EN `sections`:\n"
-        "1. `type: \"releases\"` -> `items`: `[{\"slot\": \"Etiqueta corta\", \"title\": \"Nombre real\", \"date\": \"Fecha exacta\", \"status\": \"released|upcoming|live\", \"detail\": \"1 frase corta\"}]`\n"
-        "2. `type: \"scoreboard\"` -> `items`: `[{\"tag\": \"Jornada · Final\", \"status\": \"final|upcoming|live\", \"left\": \"Equipo A\", \"score\": \"2 - 1\", \"right\": \"Equipo B\", \"note\": \"Dato breve opcional\"}]`\n"
+        "REGLAS DE EXCELENCIA UNIVERSAL (para que sea ACTUAL, ORGANIZADO, VISUALMENTE CLARO Y MUY COMPLETO):\n"
+        "- `key_takeaways`: EXACTAMENTE 3 puntos ejecutivos para entender el tema en 30 segundos (`Lo clave hoy`, `Dato que impresiona`, `Qué sigue`).\n"
+        "- `pulse_cards`: elige SIEMPRE los 6 datos más icónicos, útiles y actuales que un verdadero experto dice primero (NUNCA relleno ni curiosidades marginales).\n"
+        "- Cada campo `detail` o `summary` debe ser claro, directo y escaneable (1 frase de máximo 16 palabras).\n"
+        "- En nombres de obras, películas, discos, cámaras, modelos, clubes y personas usa sus nombres reales y limpios para que nuestro motor cargue su póster, portada, escudo oficial, logo o retrato real.\n"
+        "- Respeta estrictamente el orden de bandas en `sections`: primero `ACTUALIDAD`, luego `CATÁLOGO`, luego `HISTÓRICO`, al final `GUÍA`.\n\n"
+        "PLAYBOOK DE WIDGETS POR TIPO DE TEMA:\n"
+        "1. **Fútbol en general (mundial):**\n"
+        "   - `ACTUALIDAD`: `table` Top 8 Ligas del Mundo (Liga, Líder actual real, Puntos/Estado, Rey histórico), `scoreboard` Resultados recientes Champions/élite, `spotlights` Mejor jugador actual, Mejor portero, Mejor DT y Campeón Mundial/Champions vigente, `news` Radar de noticias actuales.\n"
+        "   - `CATÁLOGO`: `roster` 12-16 estrellas actuales y leyendas históricas agrupadas (Actuales, Leyendas, Porteros, DTs) + `carousel` Competiciones y clubes top.\n"
+        "   - `HISTÓRICO`: `table` Máximos campeones Mundiales/Champions/Balones de Oro + `timeline` Hitos históricos.\n"
+        "   - `GUÍA`: `guide` Posiciones en la cancha, formaciones y reglas clave.\n"
+        "2. **Liga deportiva específica (Fútbol Mexicano / Liga MX, Premier League, LaLiga, NBA, NFL, F1, UFC, etc.):**\n"
+        "   - `ACTUALIDAD`: `table` Tabla General actual completa (18 equipos en Liga MX, `highlight_top: 6`), `scoreboard` Últimos resultados reales, `table` Goleadores/líderes actuales, `spotlights` Mejor jugador/equipo/DT actual, `news` Noticias del torneo.\n"
+        "   - `CATÁLOGO`: `roster` Todos los equipos/pilotos agrupados.\n"
+        "   - `HISTÓRICO`: `table` Más títulos y récords históricos + `timeline` Eras clave.\n"
+        "   - `GUÍA`: `guide` Formato de competencia, liguilla/playoffs, posiciones y reglas.\n"
+        "3. **Cine, Series, Franquicias, Anime o Videojuegos (Marvel MCU, Star Wars, Cine y Películas, Ghibli, etc.):**\n"
+        "   - `ACTUALIDAD`: `releases` (Última película, Última serie, Próxima película, Próxima serie y próximos estrenos con fechas exactas), `news` Noticias/taquilla actual, `spotlights` Estado actual.\n"
+        "   - `CATÁLOGO`: `carousel` (`group_filter: true`) Catálogo visual amplio (12-18 títulos agrupados por Fases/Eras/Géneros) + `roster` 14-18 personajes/héroes/directores agrupados.\n"
+        "   - `HISTÓRICO`: `table` Taquilla/premios/récords + `timeline` Evolución de la franquicia/cine.\n"
+        "   - `GUÍA`: `guide` Estructura, géneros y orden recomendado.\n"
+        "4. **Música, Artistas o Bandas (Música, Bad Bunny, Taylor Swift, Rock, Jazz, etc.):**\n"
+        "   - `ACTUALIDAD`: `releases` Últimos álbumes/giras y próximos lanzamientos, `news` Radar musical actual, `spotlights` Referentes del momento.\n"
+        "   - `CATÁLOGO`: `carousel` (`group_filter: true`) 10-14 álbumes imprescindibles agrupados por era/género + `roster` 12-16 artistas/productores clave.\n"
+        "   - `HISTÓRICO`: `table` Discos más influyentes o récords de streams/Grammys + `timeline` Evolución sonora.\n"
+        "   - `GUÍA`: `guide` Géneros, producción y cómo hablar de música con criterio.\n"
+        "5. **Economía, Finanzas, Mercados o Cripto:**\n"
+        "   - `ACTUALIDAD`: `pulse_cards` con cifras reales de hoy (USD/MXN, EUR/MXN, BTC, ETH, tasas Fed/Banxico, S&P 500), `news` Radar económico de hoy, `releases` Decisiones/eventos clave recientes y próximos, `table` Comparativa de activos/indicadores/empresas líderes.\n"
+        "   - `CATÁLOGO` / `HISTÓRICO`: `roster` 12-16 economistas, inversionistas e instituciones clave (Fed, Banxico, Buffett, Keynes, Dalio, Powell) + `timeline` Grandes crisis y ciclos económicos.\n"
+        "   - `GUÍA`: `guide` Cómo leer tasas, inflación, divisas, bonos y bolsas.\n"
+        "6. **Inteligencia Artificial (AI) / Tecnología:**\n"
+        "   - `ACTUALIDAD`: `releases` Últimos lanzamientos de modelos y próximos hitos, `table` Matriz comparativa de los 8-10 modelos líderes (Gemini, GPT, Claude, Llama, DeepSeek, Grok, Mistral, Qwen), `news` Radar de noticias IA hoy.\n"
+        "   - `CATÁLOGO`: `carousel` (`group_filter: true`) 10-12 herramientas y plataformas clave por categoría + `roster` 12-16 laboratorios y pioneros (Google DeepMind, OpenAI, Anthropic, NVIDIA, Meta AI, Hinton, Hassabis, Altman).\n"
+        "   - `HISTÓRICO`: `timeline` Evolución de la IA hasta 2026.\n"
+        "   - `GUÍA`: `guide` LLMs, razonamiento, agentes, multimodalidad y benchmarks.\n"
+        "7. **Fotografía, Lectura/Libros, Arte, Arquitectura, Gastronomía, Vinos, Autos, Relojes o CUALQUIER otro tema:**\n"
+        "   - `ACTUALIDAD`: `releases` o `spotlights` con tendencias/lanzamientos/premios actuales + `news` Radar de novedades recientes.\n"
+        "   - `CATÁLOGO`: `carousel` (`group_filter: true`) 10-14 obras maestras, libros, cámaras, autos, relojes o estilos agrupados por categoría/época + `roster` 12-16 maestros, autores, marcas o referentes filtrables.\n"
+        "   - `HISTÓRICO`: `table` Comparativa técnica o récords/premios + `timeline` Hitos históricos.\n"
+        "   - `GUÍA`: `guide` Principios, técnicas y reglas esenciales que domina un experto.\n\n"
+        "CATÁLOGO EXACTO DE LOS 9 TIPOS DE WIDGET PERMITIDOS EN `sections`:\n"
+        "1. `type: \"releases\"` -> `items`: `[{\"slot\": \"Etiqueta corta\", \"title\": \"Nombre real\", \"date\": \"Fecha exacta\", \"status\": \"released|upcoming|live\", \"detail\": \"1 frase clara\"}]`\n"
+        "2. `type: \"scoreboard\"` -> `items`: `[{\"tag\": \"Torneo · Final\", \"status\": \"final|upcoming|live\", \"left\": \"Equipo A\", \"score\": \"2 - 1\", \"right\": \"Equipo B\", \"note\": \"Dato breve opcional\"}]`\n"
         "3. `type: \"table\"` -> `columns`: `[\"Col1\", ...]`, `numeric_cols`: `[0, 2, ...]`, `highlight_top`: `0..6`, `rows`: `[[\"...\", \"...\"]]`\n"
-        "4. `type: \"carousel\"` -> `group_filter`: `true|false`, `items`: `[{\"num\": \"01\", \"group\": \"Categoría/Fase/Era\", \"year\": \"Año\", \"title\": \"Nombre real\", \"subtitle\": \"Autor/Marca/Director\", \"badge\": \"Opcional\", \"detail\": \"1 frase corta\"}]`\n"
-        "5. `type: \"roster\"` -> `items`: `[{\"name\": \"Nombre real\", \"group\": \"Categoría\", \"role\": \"Subtítulo corto\", \"tag\": \"Etiqueta corta\", \"detail\": \"1 frase corta\"}]`\n"
-        "6. `type: \"spotlights\"` -> `items`: `[{\"label\": \"Categoría\", \"value\": \"Nombre real\", \"meta\": \"Dato clave\", \"detail\": \"1 frase corta\"}]`\n"
-        "7. `type: \"guide\"` -> `groups`: `[{\"title\": \"Subtítulo\", \"items\": [{\"term\": \"Concepto\", \"detail\": \"Explicación clara\"}]}]`\n\n"
-        "DEVUELVE EXCLUSIVAMENTE UN OBJETO JSON VÁLIDO con esta estructura exacta (en español natural, directo, sin relleno):\n"
+        "4. `type: \"carousel\"` -> `group_filter`: `true|false`, `items`: `[{\"num\": \"01\", \"group\": \"Categoría/Fase/Era\", \"year\": \"Año\", \"title\": \"Nombre real\", \"subtitle\": \"Autor/Marca/Director\", \"badge\": \"Opcional\", \"detail\": \"1 frase clara\"}]`\n"
+        "5. `type: \"roster\"` -> `items`: `[{\"name\": \"Nombre real\", \"group\": \"Categoría\", \"role\": \"Subtítulo corto\", \"tag\": \"Etiqueta corta\", \"detail\": \"1 frase clara\"}]`\n"
+        "6. `type: \"spotlights\"` -> `items`: `[{\"label\": \"Categoría\", \"value\": \"Nombre real\", \"meta\": \"Dato clave\", \"detail\": \"1 frase clara\"}]`\n"
+        "7. `type: \"guide\"` -> `groups`: `[{\"title\": \"Subtítulo\", \"items\": [{\"term\": \"Concepto\", \"detail\": \"Explicación clara\"}]}]`\n"
+        "8. `type: \"timeline\"` -> `items`: `[{\"year\": \"2026\", \"era\": \"Etapa o categoría\", \"title\": \"Hito real\", \"badge\": \"Opcional\", \"detail\": \"1 frase clara sobre su impacto\"}]`\n"
+        "9. `type: \"news\"` -> `items`: `[{\"source\": \"Medio\", \"date\": \"Fecha corta\", \"tag\": \"Tema\", \"title\": \"Titular concreto\", \"summary\": \"Por qué importa en 1 frase\"}]`\n\n"
+        "DEVUELVE EXCLUSIVAMENTE UN OBJETO JSON VÁLIDO con esta estructura exacta (en español natural, elegante, directo y sin relleno):\n"
         "{\n"
         '  "topic": "Título limpio del tema",\n'
         '  "category": "Categoría breve (2-3 palabras)",\n'
         f'  "as_of": "Actualizado al {today_str}",\n'
         '  "elevator_pitch": "Explicación brillante y actualizada en 2 frases.",\n'
+        '  "key_takeaways": [\n'
+        '    {"label": "Lo clave hoy", "text": "Resumen ultra-concreto de la situación actual."},\n'
+        '    {"label": "Dato que impresiona", "text": "Cifra o hecho que demuestra dominio real."},\n'
+        '    {"label": "Qué sigue", "text": "Próximo evento, estreno o tendencia inminente."}\n'
+        '  ],\n'
         '  "pulse_cards": [\n'
         '    {"label": "Etiqueta corta", "value": "Dato contundente", "sub": "Fecha o contexto breve", "status": "live|released|upcoming|record"}\n'
         '  ],\n'
@@ -2091,7 +2430,7 @@ def build_expert_composer_prompt(
         '      "nav_label": "Etiqueta corta 1-2 palabras",\n'
         '      "title": "Título del módulo",\n'
         '      "subtitle": "Subtítulo breve de 1 línea",\n'
-        '      "type": "releases|scoreboard|table|carousel|roster|spotlights|guide"\n'
+        '      "type": "releases|scoreboard|table|carousel|roster|spotlights|guide|timeline|news"\n'
         '    }\n'
         '  ],\n'
         '  "vocabulary": [{"term": "Término", "meaning": "Significado práctico"}],\n'
@@ -2137,7 +2476,7 @@ async def call_gemini_json(
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
             "generationConfig": {
                 "responseMimeType": "application/json",
-                "maxOutputTokens": 20480,
+                "maxOutputTokens": 24576,
                 "thinkingConfig": {"thinkingLevel": "LOW"},
             },
         }

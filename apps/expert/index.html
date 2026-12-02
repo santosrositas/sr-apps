@@ -94,9 +94,9 @@
       <div id="errorText"></div>
     </section>
 
-    <!-- Unified Live-Grounded Dynamic Dashboard -->
+    <!-- Unified Live-Grounded Dynamic Dashboard v3 -->
     <section id="dashboard" class="dashboard hidden" aria-label="Dashboard de experto">
-      <!-- 1. Executive Live Header + Pulse KPI Strip -->
+      <!-- 1. Executive Live Header + En 30 Segundos + Pulse KPI Strip -->
       <article class="dash-hero">
         <div class="dash-hero-meta">
           <div class="dash-meta-left">
@@ -117,104 +117,119 @@
           <div id="dashHeroVisual" class="dash-hero-visual hidden"></div>
         </div>
 
+        <!-- Executive 30-Second Takeaways Strip -->
+        <div id="dashTakeaways" class="takeaways-strip hidden" aria-label="Lo esencial en 30 segundos"></div>
+
+        <!-- 6-Card High-Signal Pulse KPI Bento -->
         <div id="dashPulseGrid" class="pulse-grid"></div>
 
         <div class="dash-hero-actions">
           <div class="dash-actions-left">
-            <button id="copyDossierBtn" class="btn btn-ghost btn-sm" type="button">Copiar</button>
+            <button id="copyDossierBtn" class="btn btn-ghost btn-sm" type="button">Copiar resumen</button>
             <button id="shareDossierBtn" class="btn btn-ghost btn-sm" type="button">Compartir</button>
           </div>
           <button id="newTopicBtn" class="btn btn-ghost btn-sm" type="button">Nuevo tema</button>
         </div>
       </article>
 
-      <!-- 2. Sticky Quick-Jump Navigation Rail -->
-      <nav id="dashNav" class="dash-nav" aria-label="Secciones del dashboard"></nav>
+      <!-- 2. Sticky 2-Tier Command Bar: Band Filter Tabs + Quick-Jump Section Pills -->
+      <div id="dashNavShell" class="dash-nav-shell">
+        <div id="bandTabs" class="band-tabs" role="tablist" aria-label="Filtrar por bloque"></div>
+        <nav id="dashNav" class="dash-nav" aria-label="Secciones del dashboard"></nav>
+      </div>
 
-      <!-- 3. Dynamic Polymorphic Topic Sections (Tables, Scoreboards, Releases, Carousels, Rosters, Spotlights, Guides) -->
+      <!-- 3. Dynamic Polymorphic Topic Sections (Tables, Scoreboards, Releases, News, Carousels, Rosters, Spotlights, Timelines, Guides) -->
       <div id="dynamicSections" class="dynamic-sections"></div>
 
       <!-- 4. Conversation Edge Band -->
-      <div id="secTalkBand" class="band-divider band-talk">
-        <span class="band-dot" aria-hidden="true"></span>
-        <span class="band-label">CONVERSACIÓN Y ROMPE-HIELO</span>
-        <span class="band-line" aria-hidden="true"></span>
-      </div>
-
-      <!-- Interactive Vocabulary Chip Cloud -->
-      <section id="secVocab" class="widget-card">
-        <div class="widget-head">
-          <div>
-            <span class="widget-eyebrow">Glosario esencial</span>
-            <h3 class="widget-title">Vocabulario de experto</h3>
-          </div>
-          <button id="toggleAllVocabBtn" class="btn btn-ghost btn-sm" type="button">Ver todos</button>
+      <div id="talkBandWrap" class="talk-band-wrap">
+        <div id="secTalkBand" class="band-divider band-talk">
+          <span class="band-dot" aria-hidden="true"></span>
+          <span class="band-label">CONVERSACIÓN Y ROMPE-HIELO</span>
+          <span class="band-line" aria-hidden="true"></span>
         </div>
-        <div id="vocabChips" class="vocab-chips"></div>
-        <div id="vocabActiveCard" class="vocab-active-card"></div>
-        <div id="vocabFullGrid" class="vocab-full-grid hidden"></div>
-      </section>
 
-      <!-- Icebreakers Carousel -->
-      <section id="secIce" class="widget-block">
-        <div class="widget-head">
-          <div>
-            <span class="widget-eyebrow">Frases listas para decir</span>
-            <h3 class="widget-title">Romper el hielo</h3>
+        <!-- Interactive Vocabulary Chip Cloud -->
+        <section id="secVocab" class="widget-card">
+          <div class="widget-head">
+            <div>
+              <span class="widget-eyebrow">Glosario esencial</span>
+              <h3 class="widget-title">Vocabulario de experto</h3>
+            </div>
+            <button id="toggleAllVocabBtn" class="btn btn-ghost btn-sm" type="button">Ver todos</button>
           </div>
-          <span class="swipe-hint">Desliza →</span>
-        </div>
-        <div id="iceCarousel" class="h-carousel"></div>
-        <div id="iceDots" class="carousel-dots" aria-hidden="true"></div>
-      </section>
-
-      <!-- Smart Questions + Rookie Traps -->
-      <div class="dash-split">
-        <section id="secQuestions" class="widget-card">
-          <span class="widget-eyebrow">Lánzale esto a un conocedor</span>
-          <h3 class="widget-title">Preguntas inteligentes</h3>
-          <div id="questionsList" class="clean-list"></div>
+          <div id="vocabChips" class="vocab-chips"></div>
+          <div id="vocabActiveCard" class="vocab-active-card"></div>
+          <div id="vocabFullGrid" class="vocab-full-grid hidden"></div>
         </section>
 
-        <section id="secAvoid" class="widget-card avoid-panel">
-          <span class="widget-eyebrow avoid-eyebrow">Errores de novato</span>
-          <h3 class="widget-title">Evita decir esto</h3>
-          <div id="avoidList" class="avoid-chips"></div>
+        <!-- Icebreakers Carousel -->
+        <section id="secIce" class="widget-block">
+          <div class="widget-head">
+            <div>
+              <span class="widget-eyebrow">Frases listas para decir</span>
+              <h3 class="widget-title">Romper el hielo</h3>
+            </div>
+            <span class="swipe-hint">Desliza →</span>
+          </div>
+          <div id="iceCarousel" class="h-carousel"></div>
+          <div id="iceDots" class="carousel-dots" aria-hidden="true"></div>
+        </section>
+
+        <!-- Smart Questions + Rookie Traps -->
+        <div class="dash-split">
+          <section id="secQuestions" class="widget-card">
+            <span class="widget-eyebrow">Lánzale esto a un conocedor</span>
+            <h3 class="widget-title">Preguntas inteligentes</h3>
+            <div id="questionsList" class="clean-list"></div>
+          </section>
+
+          <section id="secAvoid" class="widget-card avoid-panel">
+            <span class="widget-eyebrow avoid-eyebrow">Errores de novato</span>
+            <h3 class="widget-title">Evita decir esto</h3>
+            <div id="avoidList" class="avoid-chips"></div>
+          </section>
+        </div>
+
+        <!-- Classic Debates Carousel -->
+        <section id="secDebates" class="widget-block">
+          <div class="widget-head">
+            <div>
+              <span class="widget-eyebrow">Cómo opinar con criterio</span>
+              <h3 class="widget-title">Debates clásicos</h3>
+            </div>
+            <span class="swipe-hint">Desliza →</span>
+          </div>
+          <div id="debatesCarousel" class="h-carousel"></div>
+        </section>
+
+        <!-- Follow-up Grounded Coach -->
+        <section id="secCoach" class="widget-card coach-panel">
+          <span class="widget-eyebrow">Asesor conectado en vivo</span>
+          <h3 class="widget-title">Pregunta cualquier detalle extra</h3>
+          <div id="coachQuickChips" class="coach-quick-chips" aria-label="Preguntas rápidas">
+            <button class="coach-qchip" type="button" data-coach-q="Resúmelo en 30 segundos para decirlo en una charla.">Resúmelo en 30 seg</button>
+            <button class="coach-qchip" type="button" data-coach-q="¿Qué ha pasado esta semana o este mes en este tema?">¿Qué pasó recientemente?</button>
+            <button class="coach-qchip" type="button" data-coach-q="Dame 3 datos sorprendentes pero 100% reales para impresionar.">3 datos para impresionar</button>
+            <button class="coach-qchip" type="button" data-coach-q="Si quiero empezar desde cero hoy, ¿qué debería ver, leer o seguir primero?">¿Por dónde empiezo?</button>
+          </div>
+          <div id="coachLog" class="coach-log"></div>
+          <form id="coachForm" class="coach-form">
+            <input
+              id="coachInput"
+              type="text"
+              placeholder="Ej. ¿Cuándo juega el siguiente partido? ¿Qué orden conviene ver?"
+              autocomplete="off"
+            />
+            <button id="coachSendBtn" class="btn btn-accent btn-sm coach-send-btn" type="submit">Enviar</button>
+          </form>
         </section>
       </div>
-
-      <!-- Classic Debates Carousel -->
-      <section id="secDebates" class="widget-block">
-        <div class="widget-head">
-          <div>
-            <span class="widget-eyebrow">Cómo opinar con criterio</span>
-            <h3 class="widget-title">Debates clásicos</h3>
-          </div>
-          <span class="swipe-hint">Desliza →</span>
-        </div>
-        <div id="debatesCarousel" class="h-carousel"></div>
-      </section>
 
       <!-- Verified Live Web Sources -->
       <section id="secSources" class="sources-strip hidden" aria-label="Fuentes verificadas">
         <span class="sources-label">Verificado en vivo con:</span>
         <div id="sourcesList" class="sources-list"></div>
-      </section>
-
-      <!-- Follow-up Grounded Coach -->
-      <section id="secCoach" class="widget-card coach-panel">
-        <span class="widget-eyebrow">Asesor conectado en vivo</span>
-        <h3 class="widget-title">Pregunta cualquier detalle extra</h3>
-        <div id="coachLog" class="coach-log"></div>
-        <form id="coachForm" class="coach-form">
-          <input
-            id="coachInput"
-            type="text"
-            placeholder="Ej. ¿Cuándo juega el siguiente partido? ¿Qué orden conviene ver?"
-            autocomplete="off"
-          />
-          <button id="coachSendBtn" class="btn btn-accent btn-sm coach-send-btn" type="submit">Enviar</button>
-        </form>
       </section>
     </section>
 
@@ -261,6 +276,35 @@
     </div>
   </div>
 
+  <!-- Interactive Item Inspector Sheet (Tap any card/row to inspect or ask live coach) -->
+  <div id="detailBackdrop" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="detailTitle">
+    <div class="modal-sheet detail-sheet">
+      <div class="modal-head">
+        <span id="detailEyebrow" class="widget-eyebrow">Detalle</span>
+        <button id="closeDetailBtn" class="gear-btn" type="button" aria-label="Cerrar detalle">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
+      </div>
+
+      <div class="detail-hero">
+        <div id="detailVisual" class="detail-visual hidden"></div>
+        <div class="detail-head-copy">
+          <div id="detailBadges" class="detail-badges"></div>
+          <h2 id="detailTitle" class="detail-title"></h2>
+          <p id="detailSub" class="detail-sub hidden"></p>
+        </div>
+      </div>
+
+      <p id="detailBody" class="detail-body"></p>
+      <div id="detailFacts" class="detail-facts hidden"></div>
+
+      <div class="detail-actions">
+        <button id="detailAskBtn" class="btn btn-accent btn-sm detail-ask-btn" type="button">Preguntar al asesor sobre esto →</button>
+        <button id="detailCopyBtn" class="btn btn-ghost btn-sm" type="button">Copiar</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Depth Settings Sheet (Gear Icon) -->
   <div id="prefsBackdrop" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="prefsTitle">
     <div class="modal-sheet">
@@ -275,7 +319,7 @@
         <button class="pref-option active" type="button" data-depth="deep" aria-checked="true">
           <div class="pref-option-copy">
             <span class="pref-option-title">A fondo</span>
-            <span class="pref-option-sub">Dashboard completo: actualidad en vivo, tablas, catálogos por fase, histórico y glosario.</span>
+            <span class="pref-option-sub">Dossier completo: actualidad en vivo, noticias, tablas interactivas, catálogos, línea del tiempo, histórico y glosario.</span>
           </div>
           <span class="pref-radio" aria-hidden="true"></span>
         </button>
